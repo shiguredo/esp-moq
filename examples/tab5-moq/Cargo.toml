@@ -1,0 +1,98 @@
+[package]
+name = "tab5-moq"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[package.metadata.esp-idf-sys]
+# sdkconfig.defaults はパッケージ直下からの相対パスで指定する
+esp_idf_sdkconfig_defaults = ["sdkconfig.defaults"]
+
+[[package.metadata.esp-idf-sys.extra_components]]
+bindings_header = "bindings/bsp_tab5_api.h"
+bindings_module = "bsp_tab5"
+
+[[package.metadata.esp-idf-sys.extra_components]]
+bindings_header = "bindings/esp_lvgl_port_api.h"
+bindings_module = "esp_lvgl_port"
+
+[[package.metadata.esp-idf-sys.extra_components]]
+bindings_header = "bindings/lvgl_api.h"
+bindings_module = "lvgl"
+
+# Tab5 の 5 インチ 1280x720 MIPI-DSI ディスプレイとタッチを LVGL 9 で扱う。
+# BSP はパネル (ILI9881C / ST7123) とタッチ (GT911 / ST7123) の組み合わせを
+# 起動時に自動で判別する。LVGL と esp_lvgl_port は BSP の依存だけに任せず、
+# 更新でビルドが壊れないようここで固定する。
+[[package.metadata.esp-idf-sys.extra_components]]
+remote_component = { name = "espressif/m5stack_tab5", version = "1.3.4" }
+
+[[package.metadata.esp-idf-sys.extra_components]]
+remote_component = { name = "espressif/esp_lvgl_port", version = "2.9.3" }
+
+[[package.metadata.esp-idf-sys.extra_components]]
+remote_component = { name = "lvgl/lvgl", version = "9.6.1" }
+
+# Tab5 の Wi-Fi は ESP32-C6 を ESP-Hosted 経由で使う。ESP32 版 tobi の
+# tab5 アプリと同じコンポーネントを使う。
+[[package.metadata.esp-idf-sys.extra_components]]
+remote_component = { name = "espressif/esp_hosted", version = "2.12.12" }
+
+[[package.metadata.esp-idf-sys.extra_components]]
+remote_component = { name = "espressif/esp_wifi_remote", version = "1.6.4" }
+
+[[bin]]
+harness = false
+name = "tab5-moq"
+path = "src/main.rs"
+
+[dependencies]
+# ESP-IDF のランタイム (Wi-Fi、SNTP、NVS、タスク、ログ)
+esp-idf-svc = "0.54"
+# ログ出力。ESP-IDF のログブリッジ (esp-idf-svc) へ流す
+log = "0.4"
+
+# tab5-moq の非同期ランタイムとネットワーク I/O 向け。
+tokio = {
+  version = "1.54",
+  default-features = false,
+  features = [
+    "macros",
+    "rt",
+    "sync",
+    "time",
+  ],
+}
+
+# ESP-IDF のキャッシュ同期 API を esp-idf-sys の sys モジュールへ公開する
+esp-cache = { path = "../../esp-cache" }
+# ES7210 の音声入力 API を bindgen で Rust に公開する
+esp-codec-dev = { path = "../../esp-codec-dev" }
+# PPA の YUV420 スケーリング API を Rust から扱えるようにする
+esp-driver-ppa = { path = "../../esp-driver-ppa" }
+# H.264 ハードウェアエンコーダーの薄いラッパー
+esp-h264 = { path = "../../esp-h264" }
+# Opus エンコーダーの薄いラッパー
+esp-opus = { path = "../../esp-opus" }
+# V4L2 カメラ API の薄いラッパー
+esp-video = { path = "../../esp-video" }
+
+# このリポジトリの MoQ トランスポート層 (QUIC 専用)。
+# 暗号バックエンドと TLS 設定も含む
+shiguredo_esp_moq = { path = "../../esp-moq", default-features = false, features = ["esp32p4-crypto"] }
+# `moqt_uri` の MSF fragment から Track Namespace を取り出すため
+shiguredo_moqt = { git = "https://github.com/shiguredo/moqt-rs", branch = "develop", default-features = false }
+
+[build-dependencies]
+# ESP-IDF のビルド環境と extra_components の設定
+embuild = "0.33"
+# cfg.toml の設定をビルド時に読む
+shiguredo_toml = "2026.3"
+
+[profile.dev]
+opt-level = "z"
+debug = true
+
+[profile.release]
+opt-level = "s"

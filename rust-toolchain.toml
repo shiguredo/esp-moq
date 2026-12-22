@@ -1,0 +1,7 @@
+[toolchain]
+# ESP-IDF 向けの std を build-std でビルドできる nightly。
+# 2026-12-12 時点の esp-idf-template が指定するバージョンに合わせている。
+# 新しい nightly では ESP-IDF 向け std のビルドが壊れている (rust-lang/rust#164555)。
+channel = "nightly-2026-10-19"
+# ESP-IDF 向け std の build-std に rust-src、bindings の整形に rustfmt、lint に clippy を使う
+components = ["rust-src", "rustfmt", "clippy"]

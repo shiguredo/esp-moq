@@ -1,0 +1,18 @@
+[package]
+name = "esp-video"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[package.metadata.esp-idf-sys.extra_components]]
+remote_component = { name = "espressif/esp_video", version = "2.6.0" }
+bindings_header = "include/esp_video_api.h"
+bindings_module = "esp_video"
+
+# ESP-IDF ターゲットでだけ bindings を使う。ホストでは空のクレートになる。
+[target.'cfg(target_os = "espidf")'.dependencies]
+# esp-idf-sys が生成する esp_video の bindings
+esp-idf-svc = { workspace = true }
+# 初期化時のログと、破棄時の失敗報告
+log = { workspace = true }

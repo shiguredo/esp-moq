@@ -1,0 +1,279 @@
+//! カメラ・音声ワーカーを回し、esp-moq の publish 状態へフレームを送るメインループ
+
+use std::sync::atomic::Ordering;
+use std::time::Instant;
+
+use shiguredo_esp_moq::publish::{
+    AUDIO_SEND_QUEUE_FRAMES, AudioFrame, AudioSendJob, AudioSendResult, PublishState, VideoFrame,
+    run_audio_sender,
+};
+
+use crate::audio::EncodedAudioFrame;
+
+use super::*;
+
+/// カメラワーカーから届くフレームを esp-moq の publish_state セッションへ送り続ける
+pub(super) async fn run(
+    mut publish_state: PublishState,
+    converter: H264Converter,
+    codec: String,
+) -> Result<(), String> {
+    if !crate::ui::publish_requested() {
+        return Ok(());
+    }
+    // カタログを送った直後にメディアを送り始めると、購読側がカタログを受けてから
+    // 映像・音声の SUBSCRIBE を確立する前に relay が Largest Object を持ち、
+    // 購読成立時の FETCH を誘発する。購読確立の往復を待つ小さな猶予を置く。
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    if !crate::ui::publish_requested() {
+        return Ok(());
+    }
+    // 送信待ちに溜まるフレームが遅延にならないようキューを絞りつつ、
+    // 送信の一時的な詰まりで 20 fps の周期が崩れないよう 3 枠にする。
+    let (frame_tx, mut frame_rx) = tokio::sync::mpsc::channel::<Result<CameraFrame, String>>(3);
+    let desired_video_bitrate = publish_state.desired_video_bitrate.clone();
+    // 再開直後でも待たずに新しい Group を始められるよう、最初のフレームを IDR にする。
+    publish_state
+        .force_idr_requested
+        .store(true, Ordering::Release);
+    let (audio_tx, mut audio_rx) =
+        tokio::sync::mpsc::channel::<Result<EncodedAudioFrame, String>>(AUDIO_QUEUE_FRAMES);
+    let audio_worker = crate::audio::spawn_audio_worker(AUDIO_WORKER_CORE, audio_tx)?;
+    // 配信のカメラワーカーが動いている間は、プレビュー用のカメラ取得を止める。
+    camera_worker_started();
+    let camera_worker = match spawn_camera_worker(
+        converter,
+        publish_state.force_idr_requested.clone(),
+        desired_video_bitrate.clone(),
+        frame_tx,
+    ) {
+        Ok(worker) => worker,
+        Err(error) => {
+            camera_worker_stopped();
+            return Err(error);
+        }
+    };
+    let audio_handle = publish_state.client.handle();
+    let audio_data_plane = publish_state.client.data_plane();
+    let (audio_job_tx, audio_job_rx) =
+        tokio::sync::mpsc::channel::<AudioSendJob>(AUDIO_SEND_QUEUE_FRAMES);
+    let (audio_result_tx, mut audio_result_rx) =
+        tokio::sync::mpsc::unbounded_channel::<Result<AudioSendResult, String>>();
+    let audio_sender = tokio::spawn(run_audio_sender(
+        audio_handle,
+        audio_data_plane,
+        publish_state.audio_opus_head.clone(),
+        publish_state.audio_request_id,
+        audio_job_rx,
+        audio_result_tx,
+    ));
+    let mut stop_tick = tokio::time::interval(Duration::from_millis(100));
+    stop_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    stop_tick.tick().await;
+
+    let mut encoded_frames = 0u64;
+    let mut congested_windows = 0u32;
+    let mut sent_bytes = 0u64;
+    let mut encode_wall_total_us = 0u128;
+    let mut send_total_us = 0u128;
+    let mut capture_wait_total_us = 0u128;
+    let mut drain_total_us = 0u128;
+    let mut scale_total_us = 0u128;
+    let mut preview_total_us = 0u128;
+    let mut drained_total = 0u128;
+    let mut period_total_us = 0u128;
+    let mut period_max_us = 0u128;
+    let mut queue_total_us = 0u128;
+    let mut window_started = Instant::now();
+    let mut window_bytes = 0u64;
+
+    let (result, stopped_by_ui) = loop {
+        tokio::select! {
+            _ = stop_tick.tick() => {
+                if !crate::ui::publish_requested() {
+                    log::info!("publish stop requested from UI");
+                    break (Ok(()), true);
+                }
+            }
+            event = publish_state.client.next_event() => {
+                let event = match event {
+                    Ok(Some(event)) => event,
+                    Ok(None) => break (Err("MOQT event stream ended".to_owned()), false),
+                    Err(error) => {
+                        break (
+                            Err(format!("failed to receive a MOQT event: {error}")),
+                            false,
+                        );
+                    }
+                };
+                match publish_state.handle_event(event).await {
+                    Ok(true) => {}
+                    Ok(false) => break (Err("MOQT session ended".to_owned()), false),
+                    Err(error) => break (Err(error), false),
+                }
+            }
+            message = audio_rx.recv() => {
+                let Some(message) = message else {
+                    break (Err("audio worker ended".to_owned()), false);
+                };
+                let frame = match message {
+                    Ok(frame) => frame,
+                    Err(error) => break (Err(error), false),
+                };
+                let frame = AudioFrame {
+                    payload: frame.payload,
+                    timestamp_us: frame.timestamp_us,
+                    encode_us: frame.encode_us,
+                    completed_at: frame.completed_at,
+                };
+                if let Err(error) = publish_state.send_audio_frame(frame, &audio_job_tx).await {
+                    break (Err(error), false);
+                }
+            }
+            result = audio_result_rx.recv() => {
+                let Some(result) = result else {
+                    break (Err("audio sender ended".to_owned()), false);
+                };
+                match result {
+                    Ok(result) => publish_state.handle_audio_send_result(result),
+                    Err(error) => break (Err(error), false),
+                }
+            }
+            message = frame_rx.recv() => {
+                let Some(message) = message else {
+                    break (Err("camera worker ended".to_owned()), false);
+                };
+                let message = match message {
+                    Ok(message) => message,
+                    Err(error) => break (Err(error), false),
+                };
+                let CameraFrame {
+                    encoded,
+                    timestamp_us,
+                    encode_wall_us,
+                    period_us,
+                    completed_at,
+                } = message;
+                let EncodedCameraFrame {
+                    converted,
+                    encode_us,
+                    length,
+                    capture_wait_us,
+                    drain_us,
+                    scale_us,
+                    preview_us,
+                    drained_frames,
+                } = encoded;
+                let queue_wait_us = completed_at.elapsed().as_micros();
+                let send_started = tokio::time::Instant::now();
+                let frame = VideoFrame {
+                    payload: converted.payload,
+                    is_keyframe: converted.is_keyframe,
+                };
+                if let Err(error) = publish_state.send_video_frame(frame, timestamp_us).await {
+                    break (Err(error), false);
+                }
+                let send_us = send_started.elapsed().as_micros();
+                encoded_frames += 1;
+                sent_bytes += u64::from(length);
+                window_bytes += u64::from(length);
+                encode_wall_total_us += encode_wall_us;
+                send_total_us += send_us;
+                capture_wait_total_us += u128::from(capture_wait_us);
+                drain_total_us += u128::from(drain_us);
+                scale_total_us += u128::from(scale_us);
+                preview_total_us += u128::from(preview_us);
+                drained_total += u128::from(drained_frames);
+                period_total_us += period_us;
+                period_max_us = period_max_us.max(period_us);
+                queue_total_us += queue_wait_us;
+                if encoded_frames % u64::from(VIDEO_FPS) == 0 {
+                    let window = u128::from(VIDEO_FPS);
+                    let send_avg_us = send_total_us / window;
+                    let window_elapsed_us = window_started.elapsed().as_micros().max(1);
+                    log::info!(
+                        "video encoded: frames={encoded_frames} bytes={sent_bytes} encode_us={encode_us} encode_wall_us={} send_us={} capture_wait_us={} drain_us={} scale_us={} preview_us={} drained={} period_us={} period_max_us={} queue_us={}",
+                        encode_wall_total_us / window,
+                        send_avg_us,
+                        capture_wait_total_us / window,
+                        drain_total_us / window,
+                        scale_total_us / window,
+                        preview_total_us / window,
+                        drained_total / window,
+                        period_total_us / window,
+                        period_max_us,
+                        queue_total_us / window,
+                    );
+                    if send_avg_us > CONGESTION_SEND_US {
+                        congested_windows += 1;
+                    } else {
+                        congested_windows = 0;
+                    }
+                    if congested_windows >= CONGESTION_WINDOWS
+                        && desired_video_bitrate.load(Ordering::Acquire)
+                            > FALLBACK_VIDEO_BITRATE
+                    {
+                        desired_video_bitrate
+                            .store(FALLBACK_VIDEO_BITRATE, Ordering::Release);
+                        congested_windows = 0;
+                        log::info!(
+                            "video send is congested: reducing H.264 target bitrate from {} to {} bps",
+                            VIDEO_BITRATE,
+                            FALLBACK_VIDEO_BITRATE
+                        );
+                    }
+                    let target_kbps = desired_video_bitrate.load(Ordering::Acquire) / 1000;
+                    crate::ui::update_stats(&crate::ui::WindowStats {
+                        fps_x100: ((window * 100 * 1_000_000) / window_elapsed_us) as u32,
+                        bitrate_kbps: ((u128::from(window_bytes) * 8 * 1000) / window_elapsed_us)
+                            as u32,
+                        encode_avg_us: (encode_wall_total_us / window) as u32,
+                        send_avg_us: send_avg_us as u32,
+                        capture_wait_avg_us: (capture_wait_total_us / window) as u32,
+                        queue_avg_us: (queue_total_us / window) as u32,
+                        target_kbps,
+                        fallback_active: target_kbps < VIDEO_BITRATE / 1000,
+                        frames_total: encoded_frames,
+                        bytes_total: sent_bytes,
+                        codec: &codec,
+                        video_width: VIDEO_WIDTH,
+                        video_height: VIDEO_HEIGHT,
+                        video_fps: VIDEO_FPS,
+                        video_gop: VIDEO_GOP,
+                        video_qp_min: VIDEO_QP_MIN,
+                        video_qp_max: VIDEO_QP_MAX,
+                        video_target_kbps: VIDEO_BITRATE / 1000,
+                        fallback_kbps: FALLBACK_VIDEO_BITRATE / 1000,
+                        fallback_send_us: CONGESTION_SEND_US as u32,
+                    });
+                    encode_wall_total_us = 0;
+                    send_total_us = 0;
+                    capture_wait_total_us = 0;
+                    drain_total_us = 0;
+                    scale_total_us = 0;
+                    preview_total_us = 0;
+                    drained_total = 0;
+                    period_total_us = 0;
+                    period_max_us = 0;
+                    queue_total_us = 0;
+                    window_bytes = 0;
+                    window_started = Instant::now();
+                }
+            }
+        }
+    };
+    // カメラと音声のワーカーを確実に終了させてから、次のセッションのために返す。
+    drop(frame_rx);
+    drop(audio_rx);
+    drop(audio_job_tx);
+    let _ = camera_worker.join();
+    camera_worker_stopped();
+    let _ = audio_worker.join();
+    let _ = audio_sender.await;
+    drop(audio_result_rx);
+    if stopped_by_ui {
+        close_session_gracefully(&mut publish_state.client, "publish stopped").await;
+        log::info!("MOQT session stopped");
+    }
+    result
+}

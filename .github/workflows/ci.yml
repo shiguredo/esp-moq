@@ -1,0 +1,76 @@
+# GitHub Actions による shiguredo_esp_moq の CI
+#
+# shiguredo_esp_moq のホスト向けの検査と、ESP32-P4 向け ESP-IDF ターゲットの
+# check を実行する。サンプルアプリの check は examples-ci.yml で行う。
+
+name: CI
+
+on:
+  push:
+    branches:
+      - develop
+      - "feature/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    name: CI (Ubuntu)
+    # ubuntu-slim は Rust のビルドとテストに必要な CPU とメモリを満たさないため使わない
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - name: ソースをチェックアウトする
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust ツールチェーンを導入する
+        run: rustup toolchain install
+      - name: prek で整形と TOML を検査する
+        uses: j178/prek-action@ffc18817213fd6a7359ef0c4a8f3bcbc1590bee2 # v3.1.2
+        env:
+          # prek の cargo-clippy は --offline で実行するため、依存を取得できる
+          # CI では skip し、次の step で clippy を実行する
+          PREK_SKIP: cargo-clippy
+        with:
+          prek-version: "0.6.1"
+      - name: clippy を実行する
+        run: cargo clippy -p shiguredo_esp_moq --all-targets --locked -- -D warnings
+      - name: テストを実行する
+        run: cargo test -p shiguredo_esp_moq --locked
+      - name: rustdoc の警告を検査する
+        run: RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps -p shiguredo_esp_moq
+
+  esp-idf:
+    name: ESP-IDF (shiguredo_esp_moq / ESP32-P4)
+    # ubuntu-slim は ESP-IDF と Rust のビルドに必要な CPU とメモリを満たさないため使わない
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      # ESP-IDF は esp-idf-sys が初回ビルド時に取得する。バージョンを固定する
+      ESP_IDF_VERSION: v6.1.1
+      MCU: esp32p4
+      # ESP-IDF 6.1 は picolibc を使うため、libc の定数チェックに合わせる
+      CARGO_TARGET_RISCV32IMAFC_ESP_ESPIDF_RUSTFLAGS: "--cfg espidf_picolibc"
+      CARGO_TARGET_RISCV32IMAFC_ESP_ESPIDF_LINKER: ldproxy
+    steps:
+      - name: ソースをチェックアウトする
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: ESP-IDF のビルド依存をインストールする
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang cmake git libclang-dev libssl-dev ninja-build pkg-config python3 python3-venv
+      - name: Rust ツールチェーンを導入する
+        run: rustup toolchain install nightly-2026-10-19 --profile minimal --component rust-src --component rustfmt
+      - name: ldproxy をインストールする
+        run: cargo install ldproxy --locked
+      - name: ESP-IDF を取得して ESP32-P4 向けに check する
+        run: cargo +nightly-2026-10-19 check --locked --manifest-path esp-moq/Cargo.toml --features esp32p4-crypto --target riscv32imafc-esp-espidf -Z build-std=std,panic_abort

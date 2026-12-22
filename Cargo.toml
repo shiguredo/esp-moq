@@ -1,0 +1,43 @@
+[workspace]
+resolver = "3"
+members = [
+  "esp-cache",
+  "esp-codec-dev",
+  "esp-driver-ppa",
+  "esp-h264",
+  "esp-moq",
+  "esp-opus",
+  "esp-video",
+]
+# examples/tab5-moq は独立したパッケージなので、ルートのワークスペースからは exclude する
+exclude = ["examples/tab5-moq"]
+
+[workspace.package]
+# ワークスペース内の全クレートで共通の設定
+edition = "2024"
+# 依存の tobi クレートと同じ MSRV 1.95 に合わせる
+rust-version = "1.95"
+# ワークスペース内のクレートは公開しない
+publish = false
+
+[workspace.dependencies]
+# 時雨堂クレート
+
+# MOQT 本体 (GitHub の moqt-rs の develop ブランチ)。
+# aws-lc-rs は optional feature なので既定では有効にしない
+shiguredo_moqt = { git = "https://github.com/shiguredo/moqt-rs", branch = "develop", default-features = false }
+# tobi の共通エラー型
+tobi_core = { git = "https://github.com/shiguredo/tobi-quic", branch = "main" }
+# 暗号バックエンドの trait 定義。aws-lc-rs を使わないので default features を切る
+tobi_crypto = { git = "https://github.com/shiguredo/tobi-quic", branch = "main", default-features = false }
+# QUIC 実装 (tobi-quic)
+tobi_quic = { git = "https://github.com/shiguredo/tobi-quic", branch = "main" }
+# tobi の暗号バックエンドと rustls provider を束ねる TLS 設定
+tobi_rustls = { git = "https://github.com/shiguredo/tobi-quic", branch = "main", default-features = false }
+
+# 外部クレート
+
+# ESP-IDF の Rust バインディング (Wi-Fi、ログ、タスクなど)
+esp-idf-svc = "0.54"
+# ログ出力
+log = "0.4"

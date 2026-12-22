@@ -1,0 +1,74 @@
+[package]
+name = "shiguredo_esp_moq"
+version = "2026.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# 暗号バックエンドの feature。デプロイ先のチップに合わせて、esp32p4-crypto と
+# esp32p4x-crypto のどちらか一方だけを有効にする (両方は同時に有効にできない)。
+# ESP-IDF の PSA Crypto を呼ぶため、ESP-IDF ターゲットで使うときだけ有効にする。
+# ホストのテストなど暗号バックエンドを使わないビルドでは、どちらも無効のままでよい。
+
+# ESP32-P4 の暗号アクセラレータを使う tobi_crypto::backend::CryptoBackend と rustls の CryptoProvider。
+esp32p4-crypto = [
+  "dep:esp-idf-sys",
+  "dep:rustls",
+  "dep:tobi_core",
+  "dep:tobi_crypto",
+]
+# ESP32-P4X 向けの暗号バックエンド (実装は未着手。有効にすると compile_error になる)。
+esp32p4x-crypto = [
+  "dep:esp-idf-sys",
+  "dep:rustls",
+  "dep:tobi_core",
+  "dep:tobi_crypto",
+]
+
+[dependencies]
+# 時雨堂クレート
+
+# MOQT 本体 (GitHub の moqt-rs)
+shiguredo_moqt = { workspace = true }
+# tobi の共通エラー型 (esp32p4-crypto feature で使う)
+tobi_core = { workspace = true, optional = true }
+# 暗号バックエンドの trait 定義 (esp32p4-crypto feature で使う)。
+# aws-lc-rs を使わないので default features を切る
+tobi_crypto = { workspace = true, optional = true }
+# QUIC 実装 (tobi-quic)
+tobi_quic = { workspace = true }
+# tobi の暗号バックエンドと rustls provider を束ねる TLS 設定
+tobi_rustls = { workspace = true }
+
+# 外部クレート
+
+# MSF カタログの avcC を base64 で埋め込むため
+base64ct = { version = "1.8", default-features = false, features = ["alloc"] }
+# 非同期ランタイム
+tokio = {
+  version = "1.54",
+  default-features = false,
+  features = [
+    "io-util",
+    "macros",
+    "net",
+    "rt",
+    "sync",
+    "time",
+  ]
+}
+# ログ出力。`log` feature で tracing のイベントを log クレートへも流す
+# (ESP-IDF のアプリは esp-idf-svc の log ブリッジで出力する)。
+tracing = { version = "0.1", features = ["log"] }
+
+# ESP32-P4 の暗号バックエンド (esp32p4-crypto feature)
+# ESP-IDF の PSA Crypto API (esp-idf-sys が生成する bindings)
+esp-idf-sys = { version = "0.39", optional = true }
+# rustls の CryptoProvider を実装する。TLS 1.3 だけを使うので tls12 は有効にしない
+rustls = { version = "0.23", default-features = false, features = ["std"], optional = true }
+
+[dev-dependencies]
+# テストで tokio の時計を止める (start_paused / advance) ため test-util を有効にする。
+# テストは multi_thread runtime を使うため rt-multi-thread も足す。
+tokio = { version = "1.54", features = ["rt-multi-thread", "test-util"] }
