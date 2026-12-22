@@ -1,0 +1,17 @@
+[package]
+name = "esp-driver-ppa"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[package.metadata.esp-idf-sys.extra_components]]
+bindings_header = "include/ppa_api.h"
+bindings_module = "ppa"
+
+# ESP-IDF ターゲットでだけ bindings を使う。ホストでは空のクレートになる。
+[target.'cfg(target_os = "espidf")'.dependencies]
+# esp-idf-sys が生成する ppa の bindings
+esp-idf-svc = { workspace = true }
+# 登録・解放の失敗をログへ残す
+log = { workspace = true }

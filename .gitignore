@@ -1,0 +1,19 @@
+.DS_Store
+
+# ローカルの Wi-Fi 認証情報と Track Namespace 設定
+examples/tab5-moq/cfg.toml
+/experiments/tab5_bringup/.env*
+
+# ルートの Rust / esp-idf-sys の生成物
+/sdkconfig
+/sdkconfig.old
+/managed_components/
+
+# ESP-IDF のビルド生成物
+experiments/sc202cs_h264/build/
+experiments/sc202cs_h264/managed_components/
+experiments/sc202cs_h264/sdkconfig
+experiments/sc202cs_h264/sdkconfig.old
+
+# Rust のビルド生成物
+target/

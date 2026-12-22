@@ -1,0 +1,445 @@
+//! Tab5 の映像パイプライン (カメラ / ダミー映像 → PPA スケール → H.264 → プレビュー)
+//!
+//! カメラ入力は [`crate::camera`]、プレビューは [`crate::ui`] に任せ、
+//! H.264 エンコードは esp-h264 クレートのラッパーを使う。
+//! ここでは入力元の切り替え、PPA スケーリング、ダミー映像の生成、統計用の時間計測を扱う。
+
+use core::ffi::c_void;
+use std::sync::Mutex;
+
+use esp_driver_ppa::scaler::{Scaler, ScalerConfig};
+use esp_h264::encoder::{Encoder, EncoderConfig, FrameType};
+use esp_idf_svc::sys;
+
+use crate::{camera, ui};
+mod dummy;
+
+use dummy::encode_dummy_frame;
+
+pub const WIDTH: u16 = 1280;
+/// 出力映像の高さ (スケールなし)
+pub const HEIGHT: u16 = 720;
+/// PPA で縮小するときの幅
+pub const SCALED_WIDTH: u16 = 640;
+/// PPA で縮小するときの高さ
+pub const SCALED_HEIGHT: u16 = 360;
+
+// プレビューの変換と描画が CPU と PSRAM 帯域を消費するため、2 フレームに 1 回
+// (10 fps) に間引く。1 フレームごと (20 fps) だと配信が 15 fps を切る。
+const PREVIEW_INTERVAL_FRAMES: u32 = 2;
+
+/// 映像パイプラインの設定
+#[derive(Clone, Copy)]
+pub struct VideoConfig {
+    /// 入力フレームレート
+    pub fps: u8,
+    /// 目標ビットレート (ビット毎秒)
+    pub bitrate: u32,
+    /// IDR フレーム間隔 (フレーム数)
+    pub gop: u8,
+    /// 最小 QP (0〜51)
+    pub qp_min: u8,
+    /// 最大 QP (qp_min 以上、51 以下)
+    pub qp_max: u8,
+    /// H.264 の出力幅 (1280 または 640)
+    pub width: u16,
+    /// H.264 の出力高さ (720 または 360)
+    pub height: u16,
+}
+
+/// エンコード済みの 1 フレーム
+///
+/// `data` はコンポーネント内の再利用可能なバッファーを指す。
+/// 次の `encode_one()` を呼ぶまでに読み終えること。
+pub struct VideoFrame {
+    /// フレームの種類
+    pub frame_type: FrameType,
+    /// H.264 ビットストリームの長さ (バイト)
+    pub length: u32,
+    /// 1 フレームのエンコードに要した時間 (マイクロ秒)
+    pub encode_us: u32,
+    /// H.264 ビットストリームへのポインター
+    pub data: *const u8,
+    /// カメラのフレームを待った時間 (マイクロ秒)
+    pub capture_wait_us: u32,
+    /// 古い V4L2 フレームを捨てるのに要した時間 (マイクロ秒)
+    pub drain_us: u32,
+    /// PPA スケーリングに要した時間 (マイクロ秒)
+    pub scale_us: u32,
+    /// プレビュー用 YUV バッファーへのコピーに要した時間 (マイクロ秒)
+    pub preview_us: u32,
+    /// 捨てた古い V4L2 フレームの数
+    pub drained_frames: u32,
+}
+
+/// 映像パイプラインの状態
+struct VideoPipeline {
+    output_width: u16,
+    output_height: u16,
+    /// PPA のクライアントとスケール出力バッファー (スケールなしのときは None)
+    scaler: Option<Scaler>,
+    /// プレビューの間引き用カウンター
+    preview_frame_counter: u32,
+    /// ダミー映像用バッファー (スケールなしのときだけ使う)
+    dummy_buffer: *mut u8,
+    /// ダミー映像用バッファーの長さ
+    dummy_capacity: u32,
+    /// ダミー映像のフレーム番号
+    dummy_frame_index: u32,
+    /// ダミー映像のカラーバーの横ずれ
+    dummy_phase: u32,
+    /// 現在の入力元
+    source: ui::Source,
+    /// H.264 ハードウェアエンコーダー
+    encoder: Encoder,
+}
+
+// ハンドルとバッファーは初期化後、カメラワーカースレッドだけが使う。
+unsafe impl Send for VideoPipeline {}
+
+static PIPELINE: Mutex<Option<VideoPipeline>> = Mutex::new(None);
+
+/// ESP-IDF のエラーコードを名前へ変換する
+fn esp_err_name(error: sys::esp_err_t) -> String {
+    let name = unsafe { sys::esp_err_to_name(error) };
+    if name.is_null() {
+        format!("ESP error {error}")
+    } else {
+        let name = unsafe { core::ffi::CStr::from_ptr(name) };
+        format!("{} (ESP error {error})", name.to_string_lossy())
+    }
+}
+
+/// エンコードが終わった YUV420 のスロットを、間引きに従って UI へ渡すか返す
+fn finish_preview_frame(pipeline: &mut VideoPipeline, slot: *mut u8, out_frame: &mut VideoFrame) {
+    if slot.is_null() {
+        return;
+    }
+    if pipeline.preview_frame_counter % PREVIEW_INTERVAL_FRAMES == 0 {
+        let start_us = unsafe { sys::esp_timer_get_time() };
+        ui::preview_yuv_commit(slot);
+        out_frame.preview_us = (unsafe { sys::esp_timer_get_time() } - start_us) as u32;
+    } else {
+        ui::preview_yuv_discard(slot);
+    }
+    pipeline.preview_frame_counter = pipeline.preview_frame_counter.wrapping_add(1);
+}
+
+/// カメラと H.264 ハードウェアエンコーダーを初期化してストリーミングを開始する
+///
+/// `experiments/tab5_moq_check` から使う調査用アプリ向けの既定設定。
+#[expect(
+    dead_code,
+    reason = "experiments/tab5_moq_check が同じソースを #[path] で使う"
+)]
+pub fn init() -> Result<(), String> {
+    let config = VideoConfig {
+        fps: 30,
+        bitrate: 2_000_000,
+        gop: 30,
+        qp_min: 20,
+        qp_max: 38,
+        width: WIDTH,
+        height: HEIGHT,
+    };
+    init_with_config(&config)
+}
+
+/// 指定した設定でカメラと H.264 ハードウェアエンコーダーを初期化してストリーミングを開始する
+pub fn init_with_config(config: &VideoConfig) -> Result<(), String> {
+    if config.fps == 0
+        || config.bitrate == 0
+        || config.gop == 0
+        || config.qp_min > config.qp_max
+        || config.qp_max > 51
+        || config.width == 0
+        || config.height == 0
+    {
+        return Err("invalid video configuration".to_owned());
+    }
+    let no_scale = config.width == WIDTH && config.height == HEIGHT;
+    let scale_to_640x360 = config.width == SCALED_WIDTH && config.height == SCALED_HEIGHT;
+    if !no_scale && !scale_to_640x360 {
+        return Err("unsupported video size".to_owned());
+    }
+    {
+        let guard = PIPELINE
+            .lock()
+            .map_err(|_| "video lock poisoned".to_owned())?;
+        if guard.is_some() {
+            return Err("video pipeline is already initialized".to_owned());
+        }
+    }
+
+    camera::init()?;
+
+    let encoder_config = EncoderConfig {
+        fps: config.fps,
+        bitrate: config.bitrate,
+        gop: config.gop,
+        qp_min: config.qp_min,
+        qp_max: config.qp_max,
+        width: config.width,
+        height: config.height,
+    };
+    let encoder = match Encoder::new(&encoder_config) {
+        Ok(encoder) => encoder,
+        Err(error) => {
+            log::error!("H.264 encoder initialization failed: {error}");
+            let _ = camera::deinit();
+            return Err(error.to_string());
+        }
+    };
+
+    let mut pipeline = VideoPipeline {
+        output_width: config.width,
+        output_height: config.height,
+        scaler: None,
+        preview_frame_counter: 0,
+        dummy_buffer: core::ptr::null_mut(),
+        dummy_capacity: 0,
+        dummy_frame_index: 0,
+        dummy_phase: 0,
+        source: ui::get_source(),
+        encoder,
+    };
+
+    if scale_to_640x360 {
+        let scaler_config = ScalerConfig {
+            input_width: WIDTH,
+            input_height: HEIGHT,
+            output_width: config.width,
+            output_height: config.height,
+        };
+        match Scaler::new(scaler_config) {
+            Ok(scaler) => pipeline.scaler = Some(scaler),
+            Err(error) => {
+                drop(pipeline);
+                let _ = camera::deinit();
+                return Err(error.to_string());
+            }
+        }
+    }
+
+    *PIPELINE
+        .lock()
+        .map_err(|_| "video lock poisoned".to_owned())? = Some(pipeline);
+    Ok(())
+}
+
+/// カメラ (またはダミー映像) から 1 フレーム取得して H.264 ハードウェアエンコーダーへ渡す
+pub fn encode_one() -> Result<VideoFrame, String> {
+    let mut guard = PIPELINE
+        .lock()
+        .map_err(|_| "video lock poisoned".to_owned())?;
+    let pipeline = guard
+        .as_mut()
+        .ok_or_else(|| "video pipeline is not initialized".to_owned())?;
+
+    let requested_source = ui::get_source();
+    if requested_source != pipeline.source {
+        pipeline.source = requested_source;
+        log::info!(
+            "video source switched to {}",
+            if pipeline.source == ui::SOURCE_DUMMY {
+                "dummy"
+            } else {
+                "camera"
+            }
+        );
+        // 入力元が変わると参照ピクチャーが変わるため、次のフレームを IDR にする。
+        if let Err(error) = pipeline.encoder.force_idr() {
+            log::warn!("failed to force an IDR on the video source switch: {error}");
+        }
+    }
+    if pipeline.source == ui::SOURCE_DUMMY {
+        let mut frame = zeroed_frame();
+        encode_dummy_frame(pipeline, &mut frame)?;
+        return Ok(frame);
+    }
+
+    let camera_frame = camera::read_frame()?;
+
+    let mut encoder_input = camera_frame.data;
+    let mut encoder_input_length = camera_frame.length;
+    let mut scale_us = 0u32;
+    let mut preview_slot: *mut u8 = core::ptr::null_mut();
+    if let Some(scaler) = pipeline.scaler.as_mut() {
+        let output_len = scaler.output_len();
+        let mut scale_dst = scaler.output_mut().as_mut_ptr();
+        let mut scale_capacity = output_len as u32;
+        preview_slot = ui::preview_yuv_acquire();
+        if !preview_slot.is_null() {
+            scale_dst = preview_slot;
+            scale_capacity = output_len as u32;
+        }
+        let scale_start_us = unsafe { sys::esp_timer_get_time() };
+        let input =
+            unsafe { core::slice::from_raw_parts(camera_frame.data, camera_frame.length as usize) };
+        let output = unsafe { core::slice::from_raw_parts_mut(scale_dst, scale_capacity as usize) };
+        let result = scaler.scale_into(input, output);
+        scale_us = (unsafe { sys::esp_timer_get_time() } - scale_start_us) as u32;
+        if let Err(error) = result {
+            ui::preview_yuv_discard(preview_slot);
+            let _ = camera::release_frame();
+            return Err(error.to_string());
+        }
+        encoder_input = scale_dst;
+        encoder_input_length = scale_capacity;
+    }
+
+    let encoder_input_slice =
+        unsafe { core::slice::from_raw_parts(encoder_input, encoder_input_length as usize) };
+    let encode_start_us = unsafe { sys::esp_timer_get_time() };
+    let encoded = pipeline.encoder.encode(encoder_input_slice);
+    let encode_us = unsafe { sys::esp_timer_get_time() } - encode_start_us;
+
+    let mut out_frame = zeroed_frame();
+    match encoded {
+        Ok(frame) => {
+            out_frame.frame_type = frame.frame_type;
+            out_frame.length = frame.data.len() as u32;
+            out_frame.encode_us = encode_us as u32;
+            out_frame.data = frame.data.as_ptr();
+        }
+        Err(error) => {
+            log::error!("H.264 encode failed: {error}");
+            ui::preview_yuv_discard(preview_slot);
+            let _ = camera::release_frame();
+            return Err(error.to_string());
+        }
+    }
+    out_frame.capture_wait_us = camera_frame.capture_wait_us;
+    out_frame.drain_us = camera_frame.drain_us;
+    out_frame.scale_us = scale_us;
+    out_frame.preview_us = 0;
+    out_frame.drained_frames = camera_frame.drained_frames;
+
+    // プレビューはエンコーダーへ入力を渡したあとに UI へスロットを渡す。変換と描画は
+    // LVGL タスクが行うので、エンコードや PPA スケールの周期を待たせない。
+    // プレビューの失敗は配信の失敗にしない。
+    finish_preview_frame(pipeline, preview_slot, &mut out_frame);
+
+    if let Err(error) = camera::release_frame() {
+        log::error!("failed to release the camera frame: {error}");
+        return Err(error);
+    }
+    Ok(out_frame)
+}
+
+/// 配信停止中にカメラのプレビューだけを更新する
+///
+/// カメラから 1 フレーム取得し、PPA で 640x360 へ縮小してプレビュー用の
+/// YUV420 バッファーへ渡す。H.264 エンコードと送信は行わない。
+pub fn preview_one() -> Result<(), String> {
+    let mut guard = PIPELINE
+        .lock()
+        .map_err(|_| "video lock poisoned".to_owned())?;
+    let pipeline = guard
+        .as_mut()
+        .ok_or_else(|| "video pipeline is not initialized".to_owned())?;
+    if pipeline.source == ui::SOURCE_DUMMY {
+        return dummy::preview_dummy_frame(pipeline);
+    }
+    let camera_frame = camera::read_frame()?;
+    let preview_slot = ui::preview_yuv_acquire();
+    if preview_slot.is_null() {
+        let _ = camera::release_frame();
+        return Ok(());
+    }
+    let result = match pipeline.scaler.as_mut() {
+        Some(scaler) => {
+            let input = unsafe {
+                core::slice::from_raw_parts(camera_frame.data, camera_frame.length as usize)
+            };
+            let output =
+                unsafe { core::slice::from_raw_parts_mut(preview_slot, scaler.output_len()) };
+            scaler
+                .scale_into(input, output)
+                .map_err(|error| error.to_string())
+        }
+        None => {
+            // PPA を使わない構成ではプレビュー用の縮小を行わない。
+            Err("preview scaling is not available without the PPA scaler".to_owned())
+        }
+    };
+    match result {
+        Ok(()) => {
+            if pipeline.preview_frame_counter % PREVIEW_INTERVAL_FRAMES == 0 {
+                ui::preview_yuv_commit(preview_slot);
+            } else {
+                ui::preview_yuv_discard(preview_slot);
+            }
+            pipeline.preview_frame_counter = pipeline.preview_frame_counter.wrapping_add(1);
+        }
+        Err(error) => {
+            ui::preview_yuv_discard(preview_slot);
+            let _ = camera::release_frame();
+            return Err(error);
+        }
+    }
+    if let Err(error) = camera::release_frame() {
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// 未初期化の `VideoFrame` を作る
+fn zeroed_frame() -> VideoFrame {
+    VideoFrame {
+        frame_type: FrameType::Invalid,
+        length: 0,
+        encode_us: 0,
+        data: core::ptr::null(),
+        capture_wait_us: 0,
+        drain_us: 0,
+        scale_us: 0,
+        preview_us: 0,
+        drained_frames: 0,
+    }
+}
+
+/// カメラと H.264 エンコーダーを停止する
+pub fn deinit() -> Result<(), String> {
+    let mut guard = PIPELINE
+        .lock()
+        .map_err(|_| "video lock poisoned".to_owned())?;
+    if let Some(pipeline) = guard.as_mut() {
+        let _ = camera::deinit();
+        if !pipeline.dummy_buffer.is_null() {
+            unsafe { sys::heap_caps_free(pipeline.dummy_buffer as *mut c_void) };
+            pipeline.dummy_buffer = core::ptr::null_mut();
+            pipeline.dummy_capacity = 0;
+        }
+    }
+    *guard = None;
+    Ok(())
+}
+
+/// 次にエンコードするフレームを IDR フレームにする
+pub fn force_idr() -> Result<(), String> {
+    let mut guard = PIPELINE
+        .lock()
+        .map_err(|_| "video lock poisoned".to_owned())?;
+    let pipeline = guard
+        .as_mut()
+        .ok_or_else(|| "video pipeline is not initialized".to_owned())?;
+    pipeline
+        .encoder
+        .force_idr()
+        .map_err(|error| error.to_string())
+}
+
+/// 実行中の H.264 エンコーダーの目標ビットレートを変更する
+pub fn set_bitrate(bitrate: u32) -> Result<(), String> {
+    let mut guard = PIPELINE
+        .lock()
+        .map_err(|_| "video lock poisoned".to_owned())?;
+    let pipeline = guard
+        .as_mut()
+        .ok_or_else(|| "video pipeline is not initialized".to_owned())?;
+    pipeline
+        .encoder
+        .set_bitrate(bitrate)
+        .map_err(|error| error.to_string())
+}

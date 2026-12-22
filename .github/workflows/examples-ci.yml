@@ -1,0 +1,61 @@
+# GitHub Actions によるサンプルアプリの CI
+#
+# Tab5 サンプルアプリを ESP32-P4 向け ESP-IDF ターゲットで check する。
+# esp-* ラッパーと shiguredo_esp_moq も Tab5 サンプルアプリから利用されるため、
+# この check でまとめてビルドを検証する。
+
+name: Examples CI
+
+on:
+  push:
+    branches:
+      - develop
+      - "feature/**"
+    paths:
+      - "examples/**"
+      - "esp-*/**"
+      - "esp-moq/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/examples-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: examples-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  esp-idf:
+    name: ESP-IDF (Tab5 / ESP32-P4)
+    # ubuntu-slim は ESP-IDF と Rust のビルドに必要な CPU とメモリを満たさないため使わない
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      # ESP-IDF は esp-idf-sys が初回ビルド時に取得する。バージョンを固定する
+      ESP_IDF_VERSION: v6.1.1
+      MCU: esp32p4
+      # ESP-IDF 6.1 は picolibc を使うため、libc の定数チェックに合わせる
+      CARGO_TARGET_RISCV32IMAFC_ESP_ESPIDF_RUSTFLAGS: "--cfg espidf_picolibc"
+      CARGO_TARGET_RISCV32IMAFC_ESP_ESPIDF_LINKER: ldproxy
+    steps:
+      - name: ソースをチェックアウトする
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: ESP-IDF のビルド依存をインストールする
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang cmake git libclang-dev libssl-dev ninja-build pkg-config python3 python3-venv
+      - name: Rust ツールチェーンを導入する
+        run: rustup toolchain install nightly-2026-10-19 --profile minimal --component rust-src --component rustfmt
+      - name: ldproxy をインストールする
+        run: cargo install ldproxy --locked
+      - name: サンプル用の設定を用意する
+        run: cp examples/tab5-moq/cfg.toml.example examples/tab5-moq/cfg.toml
+      # esp-* ラッパーと shiguredo_esp_moq を直接使う Tab5 サンプルアプリを check する
+      - name: ESP-IDF を取得して ESP32-P4 向けに check する
+        run: cargo +nightly-2026-10-19 check --locked --manifest-path examples/tab5-moq/Cargo.toml --target riscv32imafc-esp-espidf -Z build-std=std,panic_abort
