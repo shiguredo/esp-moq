@@ -13,8 +13,8 @@ const AUDIO_WAVEFORM_POINTS: usize = 60;
 const AUDIO_FRAME_SAMPLES: usize = 960;
 /// stereo を含む 1 フレームの PCM バッファーの最大サンプル数
 const AUDIO_PCM_SAMPLES: usize = AUDIO_FRAME_SAMPLES * 2;
-/// Opus の complexity (0〜10)
-const OPUS_COMPLEXITY: u8 = 0;
+/// Opus の complexity (0〜10)。32 kbps でも品質を保つため最大にする
+const OPUS_COMPLEXITY: u8 = 10;
 /// 1 フレームの長さ (マイクロ秒)
 const OPUS_FRAME_DURATION_US: u64 = 20000;
 
