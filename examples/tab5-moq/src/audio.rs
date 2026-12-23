@@ -13,8 +13,8 @@ const AUDIO_WAVEFORM_POINTS: usize = 60;
 const AUDIO_FRAME_SAMPLES: usize = 960;
 /// stereo を含む 1 フレームの PCM バッファーの最大サンプル数
 const AUDIO_PCM_SAMPLES: usize = AUDIO_FRAME_SAMPLES * 2;
-/// Opus の complexity (0〜10)。32 kbps でも品質を保つため最大にする
-const OPUS_COMPLEXITY: u8 = 10;
+/// Opus の complexity (0〜10)
+const OPUS_COMPLEXITY: u8 = 0;
 /// 1 フレームの長さ (マイクロ秒)
 const OPUS_FRAME_DURATION_US: u64 = 20000;
 
@@ -42,7 +42,8 @@ pub fn init() -> Result<(), String> {
         channels: channel_count,
         bitrate: bitrate(),
         frame_duration: FrameDuration::Ms20,
-        application: Application::Audio,
+        // 32 kbps の音声では、音楽向けの Audio より音声向けの Voip の方が聞き取りやすい
+        application: Application::Voip,
         complexity: OPUS_COMPLEXITY,
         fec: false,
         dtx: false,
