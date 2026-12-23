@@ -1,7 +1,8 @@
 //! MOQT の publish 状態と送信処理
 //!
 //! 1 本の QUIC 接続上の MOQT でトラックを PUBLISH し、カタログ・映像・音声の
-//! Object を送る。SUBSCRIBE への応答と、購読者ごとの Object のフィルタ通過も扱う。
+//! Object を送る。SUBSCRIBE / SUBSCRIBE_TRACKS への応答と、購読者ごとの Object の
+//! フィルタ通過も扱う。
 //!
 //! カメラ・音声のワーカーや UI はここには無い。アプリはこの [`PublishState`] を作って
 //! イベントとフレームを渡し、[`PublishObserver`] で統計などを受け取る。
@@ -15,7 +16,9 @@ use shiguredo_moqt::loc::LocProperties;
 use shiguredo_moqt::loc::audio_config::OpusHead;
 use shiguredo_moqt::message::ControlMessage;
 use shiguredo_moqt::message::common::TrackNamespace;
-use shiguredo_moqt::message_parameter::MessageParameters;
+use shiguredo_moqt::message_parameter::{
+    MessageParameter, MessageParameterValue, MessageParameters, PARAM_SUBSCRIBE_TRACKS_ID,
+};
 use shiguredo_moqt::msf::group::{next_group_id, next_initial_group_id};
 use shiguredo_moqt::session::types::SessionEvent;
 use shiguredo_moqt::stream::datagram::ObjectDatagram;
@@ -127,6 +130,22 @@ pub async fn publish_track(
         .publish_track(namespace.clone(), name.to_vec(), alias, properties)
         .await
         .map_err(|error| format!("failed to PUBLISH {label}: {error}"))
+}
+
+/// Track Namespace を PUBLISH_NAMESPACE で告知し、Request ID を返す
+///
+/// draft-ietf-moq-transport-23 §7.7 (Publisher Interactions): namespace への購読を
+/// 自分へルーティングさせる publisher は PUBLISH_NAMESPACE を明示しなければならない
+/// (MUST)。relay はこの告知を受けて、下流の SUBSCRIBE_TRACKS をこの publisher へ
+/// 転送する。セッションを張り直したときも呼び直す。
+pub async fn publish_namespace(
+    client: &mut MoqtClient,
+    namespace: &TrackNamespace,
+) -> Result<u64, String> {
+    client
+        .publish_namespace(namespace.clone(), MessageParameters::new())
+        .await
+        .map_err(|error| format!("failed to PUBLISH_NAMESPACE: {error}"))
 }
 
 /// 送信する映像フレーム (H.264 の AVCC 形式のアクセスユニット)

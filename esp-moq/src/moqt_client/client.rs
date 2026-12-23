@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use shiguredo_moqt::{
     message::common::Location, message_parameter::AuthorizationToken, session::core::Session,
+    session::types::SubscriptionState,
 };
 
 use crate::error::Result;
@@ -157,6 +158,17 @@ impl MoqtClient {
     pub fn subscription_filter_start(&self, request_id: u64) -> Option<Location> {
         let session = lock_session(&self.session);
         session.subscription(request_id)?.filter_start
+    }
+
+    /// 指定 Request ID の購読が確立済みか
+    ///
+    /// 購読が終端済み、または回収済みの場合は false を返す。relay が購読をキャンセルした
+    /// 後もアプリが保持している購読一覧を使い続けないよう、送信前に確認する。
+    pub fn subscription_is_established(&self, request_id: u64) -> bool {
+        let session = lock_session(&self.session);
+        session
+            .subscription(request_id)
+            .is_some_and(|subscription| subscription.state == SubscriptionState::Established)
     }
 
     /// Data Stream タイムアウト (ms) を取得する

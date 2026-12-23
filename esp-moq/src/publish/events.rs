@@ -109,6 +109,13 @@ impl PublishState {
                     .await
                     .map_err(|error| format!("failed to reject a SUBSCRIBE: {error}"))?;
             }
+            ControlMessage::SubscribeTracks(subscribe_tracks) => {
+                self.handle_subscribe_tracks(
+                    subscribe_tracks.request_id,
+                    subscribe_tracks.track_namespace,
+                )
+                .await?;
+            }
             _ => {
                 tracing::warn!(
                     "rejecting an unsupported peer request: request_id={request_id} kind={request_kind}"
@@ -119,6 +126,133 @@ impl PublishState {
                     .map_err(|error| format!("failed to reject a peer request: {error}"))?;
             }
         }
+        Ok(())
+    }
+
+    /// peer から届いた SUBSCRIBE_TRACKS を受理し、prefix に一致する Track の
+    /// 派生 PUBLISH を送る
+    ///
+    /// draft-ietf-moq-transport-23 §3.6 (Subscribing to Tracks by Prefix) /
+    /// §9.17 (SUBSCRIBE_TRACKS): REQUEST_OK のあと、prefix に一致する track ごとに
+    /// SUBSCRIBE_TRACKS_ID (0x36) 付きの PUBLISH を新しい bidi stream で送る。
+    async fn handle_subscribe_tracks(
+        &mut self,
+        request_id: u64,
+        prefix: TrackNamespace,
+    ) -> Result<(), String> {
+        // 自分が配信する namespace の先頭と一致しない prefix には配信できる Track が
+        // 無いため、REQUEST_ERROR で拒否する
+        if !subscribe_tracks_prefix_matches(&self.namespace, &prefix) {
+            tracing::warn!("rejecting SUBSCRIBE_TRACKS for another namespace");
+            self.client
+                .send_request_error(request_id, REQUEST_DOES_NOT_EXIST, "unknown namespace")
+                .await
+                .map_err(|error| format!("failed to reject a SUBSCRIBE_TRACKS: {error}"))?;
+            return Ok(());
+        }
+        self.client
+            .send_request_ok(request_id)
+            .await
+            .map_err(|error| format!("failed to accept a SUBSCRIBE_TRACKS: {error}"))?;
+        tracing::info!(
+            "accepted SUBSCRIBE_TRACKS: request_id={request_id} prefix_fields={}",
+            prefix.fields().len()
+        );
+        self.subscribe_tracks_requests.push(SubscribeTracksRequest {
+            request_id,
+            prefix,
+            sent: Vec::new(),
+        });
+        self.send_subscribe_tracks_publishes(request_id).await
+    }
+
+    /// 受理済みの SUBSCRIBE_TRACKS 要求のうち、まだ PUBLISH を送っていない Track へ
+    /// SUBSCRIBE_TRACKS_ID 付きの PUBLISH を送る
+    ///
+    /// draft-ietf-moq-transport-23 §9.5.2 (Updating Namespace Subscriptions): prefix を
+    /// 更新しても既存の購読には影響せず、同じ Track へ PUBLISH を二重に送ってはならない。
+    async fn send_subscribe_tracks_publishes(&mut self, request_id: u64) -> Result<(), String> {
+        let Some(index) = self
+            .subscribe_tracks_requests
+            .iter()
+            .position(|request| request.request_id == request_id)
+        else {
+            return Ok(());
+        };
+        for kind in [TrackKind::Video, TrackKind::Audio, TrackKind::Catalog] {
+            let (matches_prefix, already_sent) = {
+                let request = &self.subscribe_tracks_requests[index];
+                (
+                    subscribe_tracks_prefix_matches(&self.namespace, &request.prefix),
+                    request.sent.contains(&kind),
+                )
+            };
+            if !matches_prefix || already_sent {
+                continue;
+            }
+            // draft-ietf-moq-transport-23 §9.5.2 (Updating Namespace Subscriptions):
+            // 同じ SUBSCRIBE_TRACKS から同じ Track を二重に PUBLISH してはならない。
+            // 送信を試みた時点で記録し、失敗しても prefix 更新で再送しない
+            self.subscribe_tracks_requests[index].sent.push(kind);
+            match self.send_subscribe_tracks_publish(request_id, kind).await {
+                Ok(()) => {}
+                Err(error) => {
+                    // 1 Track の PUBLISH が拒否されても、他の Track の PUBLISH と
+                    // 既存の配信は継続する。PUBLISH_SKIPPED は PUBLISH 自体を送出
+                    // できなかった場合に送るものであり、ここでは送らない
+                    tracing::warn!(
+                        "failed to send a derived PUBLISH: subscribe_tracks_request_id={request_id} kind={kind:?} error={error}"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 1 つの SUBSCRIBE_TRACKS 要求へ、指定した Track の派生 PUBLISH を送る
+    async fn send_subscribe_tracks_publish(
+        &mut self,
+        subscribe_tracks_request_id: u64,
+        kind: TrackKind,
+    ) -> Result<(), String> {
+        let (name, properties) = match kind {
+            TrackKind::Video => (VIDEO_TRACK_NAME, video_track_properties()),
+            TrackKind::Audio => (AUDIO_TRACK_NAME, TrackProperties::new()),
+            TrackKind::Catalog => (CATALOG_TRACK_NAME, TrackProperties::new()),
+        };
+        let alias = self.allocate_peer_alias()?;
+        let parameters = subscribe_tracks_publish_parameters(subscribe_tracks_request_id);
+        let request_id = self
+            .client
+            .publish_track_with_parameters(
+                self.namespace.clone(),
+                name.to_vec(),
+                alias,
+                parameters,
+                properties,
+            )
+            .await
+            .map_err(|error| format!("failed to send a derived PUBLISH: {error}"))?;
+        match kind {
+            TrackKind::Video => self.video_peers.push(VideoPeer {
+                request_id,
+                alias,
+                writer: None,
+            }),
+            TrackKind::Audio => self.audio_peers.push(AudioPeer {
+                request_id,
+                alias,
+                audio_config_sent: false,
+            }),
+            TrackKind::Catalog => {
+                // 確立した購読へ現在のカタログをすぐ送る。カタログを更新する経路を
+                // 追加するときは、この購読へも送る必要がある
+                self.send_catalog_to(request_id, alias).await?;
+            }
+        }
+        tracing::info!(
+            "sent a derived PUBLISH: subscribe_tracks_request_id={subscribe_tracks_request_id} request_id={request_id} alias={alias} kind={kind:?}"
+        );
         Ok(())
     }
 
@@ -157,7 +291,243 @@ impl PublishState {
                 tracing::warn!("MOQT GOAWAY received: timeout_ms={timeout}");
                 Ok(true)
             }
+            ClientEvent::Session(SessionEvent::SubscribeTracksUpdated {
+                request_id,
+                track_namespace,
+                ..
+            }) => {
+                // prefix の更新を記録し、新たに prefix に一致した Track へだけ
+                // 派生 PUBLISH を送る (§9.5.2)
+                if let Some(request) = self
+                    .subscribe_tracks_requests
+                    .iter_mut()
+                    .find(|request| request.request_id == request_id)
+                {
+                    request.prefix = track_namespace;
+                }
+                self.send_subscribe_tracks_publishes(request_id).await?;
+                Ok(true)
+            }
+            ClientEvent::Session(SessionEvent::SubscribeTracksTerminated { request_id }) => {
+                // SUBSCRIBE_TRACKS のキャンセルは既存の購読に影響しない (§9.5.2)。
+                // 確立済みの派生 PUBLISH は維持し、要求の記録だけを破棄する
+                self.subscribe_tracks_requests
+                    .retain(|request| request.request_id != request_id);
+                Ok(true)
+            }
             ClientEvent::Session(_) => Ok(true),
         }
+    }
+}
+
+/// SUBSCRIBE_TRACKS の Track Namespace Prefix が配信する namespace に一致するか
+///
+/// draft-ietf-moq-transport-23 §2.4.2 (Namespace Prefix Matching): 要求の prefix の
+/// すべてのフィールドが namespace の先頭と等しいときに一致する。空の prefix は
+/// すべての namespace に一致する。
+fn subscribe_tracks_prefix_matches(namespace: &TrackNamespace, prefix: &TrackNamespace) -> bool {
+    namespace.fields().starts_with(prefix.fields())
+}
+
+/// SUBSCRIBE_TRACKS の結果として送る PUBLISH に載せるパラメータを作る
+///
+/// draft-ietf-moq-transport-23 §9.19.21 (SUBSCRIBE_TRACKS_ID Parameter): 値は元の
+/// SUBSCRIBE_TRACKS の Request ID である。PUBLISH に載せる他の初期購読パラメータは
+/// Session が受信 SUBSCRIBE_TRACKS の累積パラメータから補う。
+fn subscribe_tracks_publish_parameters(subscribe_tracks_request_id: u64) -> MessageParameters {
+    let mut parameters = MessageParameters::new();
+    parameters.push(MessageParameter {
+        param_type: PARAM_SUBSCRIBE_TRACKS_ID,
+        value: MessageParameterValue::VarInt(subscribe_tracks_request_id),
+    });
+    parameters
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shiguredo_moqt::parameter::SetupOptions;
+    use shiguredo_moqt::session::core::Session;
+    use shiguredo_moqt::session::types::{SessionEvent, SessionState, Transport as MoqtTransport};
+
+    /// テスト用の Track Namespace をフィールド文字列から作る
+    fn namespace(fields: &[&str]) -> TrackNamespace {
+        TrackNamespace::new(
+            fields
+                .iter()
+                .map(|field| field.as_bytes().to_vec())
+                .collect(),
+        )
+        .expect("テストフィクスチャの namespace が正しいこと")
+    }
+
+    /// SETUP を交換して確立済みにした client / server の Session を作る
+    fn established_sessions() -> (Session, Session) {
+        let mut client = Session::new_client(MoqtTransport::Quic, SetupOptions::new())
+            .expect("テストフィクスチャの前提条件を満たす");
+        let mut server = Session::new_server(MoqtTransport::Quic, SetupOptions::new())
+            .expect("テストフィクスチャの前提条件を満たす");
+        let client_setup = take_send_control(&mut client);
+        let server_setup = take_send_control(&mut server);
+        server
+            .recv_control(client_setup)
+            .expect("テストフィクスチャの前提条件を満たす");
+        client
+            .recv_control(server_setup)
+            .expect("テストフィクスチャの前提条件を満たす");
+        assert_eq!(
+            client.state(),
+            SessionState::Established,
+            "client の Session が確立済みであること"
+        );
+        assert_eq!(
+            server.state(),
+            SessionState::Established,
+            "server の Session が確立済みであること"
+        );
+        (client, server)
+    }
+
+    /// 最初の SendControl イベント (SETUP) を取り出す
+    fn take_send_control(session: &mut Session) -> ControlMessage {
+        while let Some(event) = session.poll_event() {
+            if let SessionEvent::SendControl(message) = event {
+                return message;
+            }
+        }
+        panic!("SendControl イベントが期待されたが発行されなかった");
+    }
+
+    /// 最初の SendRequest イベント (新しい bidi stream の開始メッセージ) を取り出す
+    fn take_send_request(session: &mut Session) -> ControlMessage {
+        while let Some(event) = session.poll_event() {
+            if let SessionEvent::SendRequest { message, .. } = event {
+                return message;
+            }
+        }
+        panic!("SendRequest イベントが期待されたが発行されなかった");
+    }
+
+    /// SUBSCRIBE_TRACKS の prefix は namespace の先頭と一致するときだけ一致すること
+    ///
+    /// draft-ietf-moq-transport-23 §2.4.2 (Namespace Prefix Matching)
+    #[test]
+    fn subscribe_tracks_prefix_matches_only_a_namespace_prefix() {
+        let full = namespace(&["tab5", "demo"]);
+        assert!(
+            subscribe_tracks_prefix_matches(&full, &full),
+            "同じ namespace は一致すること"
+        );
+        assert!(
+            subscribe_tracks_prefix_matches(&full, &namespace(&["tab5"])),
+            "namespace の先頭は一致すること"
+        );
+        assert!(
+            subscribe_tracks_prefix_matches(&full, &namespace(&[])),
+            "空の prefix はすべての namespace に一致すること"
+        );
+        assert!(
+            !subscribe_tracks_prefix_matches(&full, &namespace(&["tab5", "other"])),
+            "フィールドが異なる prefix は一致しないこと"
+        );
+        assert!(
+            !subscribe_tracks_prefix_matches(&full, &namespace(&["tab5", "demo", "child"])),
+            "namespace より長い prefix は一致しないこと"
+        );
+    }
+
+    /// SUBSCRIBE_TRACKS_ID は元の SUBSCRIBE_TRACKS の Request ID を VarInt で運ぶこと
+    ///
+    /// draft-ietf-moq-transport-23 §9.19.21 (SUBSCRIBE_TRACKS_ID Parameter)
+    #[test]
+    fn subscribe_tracks_publish_parameters_carry_the_request_id() {
+        let parameters = subscribe_tracks_publish_parameters(0x1234);
+        assert_eq!(parameters.len(), 1, "SUBSCRIBE_TRACKS_ID だけを載せること");
+        assert_eq!(
+            parameters.subscribe_tracks_id(),
+            Some(0x1234),
+            "SUBSCRIBE_TRACKS の Request ID が値になること"
+        );
+    }
+
+    /// 派生 PUBLISH が SUBSCRIBE_TRACKS_ID を運び、Session が受理すること
+    ///
+    /// draft-ietf-moq-transport-23 §3.6 (Subscribing to Tracks by Prefix) /
+    /// §9.17 (SUBSCRIBE_TRACKS) / §9.19.21 (SUBSCRIBE_TRACKS_ID Parameter):
+    /// publisher は SUBSCRIBE_TRACKS の REQUEST_OK のあと、prefix に一致する track ごとに
+    /// SUBSCRIBE_TRACKS_ID 付きの PUBLISH を送る。PublishState が呼ぶ Session API の
+    /// 組み合わせと、そのときに PUBLISH へ載るパラメータを固定する。
+    #[test]
+    fn derived_publish_from_subscribe_tracks_carries_subscribe_tracks_id() {
+        let (mut client, mut server) = established_sessions();
+        let prefix = namespace(&["tab5", "demo"]);
+        let subscribe_tracks_request_id = client
+            .send_subscribe_tracks(prefix.clone(), MessageParameters::new())
+            .expect("SUBSCRIBE_TRACKS を送れること");
+        let subscribe_tracks = take_send_request(&mut client);
+        assert!(
+            matches!(subscribe_tracks, ControlMessage::SubscribeTracks(_)),
+            "最初の要求が SUBSCRIBE_TRACKS であること"
+        );
+        server
+            .recv_request(subscribe_tracks)
+            .expect("SUBSCRIBE_TRACKS を受理できること");
+
+        // PublishState は ClientEvent::Request として受け取った要求の Request ID で応答する。
+        // Session が発行する SubscribeTracksReceived の Request ID と一致することを確かめる
+        let received_request_id = loop {
+            match server.poll_event() {
+                Some(SessionEvent::SubscribeTracksReceived { request_id, .. }) => break request_id,
+                Some(_) => {}
+                None => panic!("SubscribeTracksReceived が発行されること"),
+            }
+        };
+        assert_eq!(
+            received_request_id, subscribe_tracks_request_id,
+            "受信した SUBSCRIBE_TRACKS の Request ID が送信側と一致すること"
+        );
+        server
+            .send_request_ok(
+                received_request_id,
+                MessageParameters::new(),
+                TrackProperties::new(),
+            )
+            .expect("SUBSCRIBE_TRACKS に REQUEST_OK を返せること");
+        let publish_request_id = server
+            .send_publish(
+                prefix.clone(),
+                b"video".to_vec(),
+                7,
+                subscribe_tracks_publish_parameters(received_request_id),
+                TrackProperties::new(),
+            )
+            .expect("SUBSCRIBE_TRACKS の結果として PUBLISH を送れること");
+        let publish = loop {
+            match server.poll_event() {
+                Some(SessionEvent::SendRequest {
+                    request_id,
+                    message,
+                }) if request_id == publish_request_id => break message,
+                Some(_) => {}
+                None => panic!("派生 PUBLISH の SendRequest が発行されること"),
+            }
+        };
+        let ControlMessage::Publish(publish) = publish else {
+            panic!("送信されたメッセージが PUBLISH であること");
+        };
+        assert_eq!(
+            publish.parameters.subscribe_tracks_id(),
+            Some(received_request_id),
+            "PUBLISH が元の SUBSCRIBE_TRACKS の Request ID を SUBSCRIBE_TRACKS_ID に載せること"
+        );
+        assert_eq!(
+            publish.track_namespace, prefix,
+            "PUBLISH の Track Namespace が配信する namespace であること"
+        );
+        assert_eq!(
+            publish.track_name,
+            b"video".to_vec(),
+            "PUBLISH の Track Name が映像トラックであること"
+        );
     }
 }

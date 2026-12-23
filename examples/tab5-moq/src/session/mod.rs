@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use shiguredo_esp_moq::moqt_client::MoqtClient;
 use shiguredo_esp_moq::publish::{
     AudioWindowStats, CATALOG_TRACK_ALIAS, PublishConfig, PublishObserver, PublishState, TrackKind,
-    opus_head, publish_track,
+    opus_head, publish_namespace, publish_track,
 };
 use shiguredo_moqt::message::common::TrackNamespace;
 
@@ -177,6 +177,15 @@ pub async fn run(
     }
     let catalog_request_id = publish_track(&mut client, &namespace, TrackKind::Catalog).await?;
     log::info!("catalog PUBLISH accepted: request_id={catalog_request_id}");
+    if !crate::ui::publish_requested() {
+        close_session_gracefully(&mut client, "publish stopped").await;
+        return Ok(());
+    }
+    // relay に namespace を告知し、下流の SUBSCRIBE_TRACKS をこの publisher へ
+    // ルーティングさせる (draft-ietf-moq-transport-23 §7.7)。接続を張り直したときも
+    // ここを通るため、SUBSCRIBE_TRACKS 購読者は新しい PUBLISH を受け取れる。
+    let namespace_request_id = publish_namespace(&mut client, &namespace).await?;
+    log::info!("namespace announced: request_id={namespace_request_id}");
     if !crate::ui::publish_requested() {
         close_session_gracefully(&mut client, "publish stopped").await;
         return Ok(());

@@ -196,14 +196,17 @@ let catalog_json = build_catalog(
 `publish_track` で映像、音声、カタログのトラックを PUBLISH します。
 
 ```rust
-use shiguredo_esp_moq::publish::{TrackKind, publish_track};
+use shiguredo_esp_moq::publish::{TrackKind, publish_namespace, publish_track};
 
 let video_request_id = publish_track(&mut client, &namespace, TrackKind::Video).await?;
 let audio_request_id = publish_track(&mut client, &namespace, TrackKind::Audio).await?;
 let catalog_request_id = publish_track(&mut client, &namespace, TrackKind::Catalog).await?;
+let namespace_request_id = publish_namespace(&mut client, &namespace).await?;
 ```
 
-`PublishState` は PUBLISH 済みのトラックへ Object を送り、peer からの SUBSCRIBE に応答します。`PublishState::new` に `PublishConfig` を渡して作成します。
+`publish_namespace` は `PUBLISH_NAMESPACE` を送り、relay に Track Namespace を告知します。draft-ietf-moq-transport-23 §7.7 (Publisher Interactions) は、namespace への購読を自分へルーティングさせたい publisher に `PUBLISH_NAMESPACE` を MUST としています。セッションを張り直すときは `publish_track` と `publish_namespace` を呼び直してください。
+
+`PublishState` は PUBLISH 済みのトラックへ Object を送り、peer からの SUBSCRIBE に応答します。relay から転送された SUBSCRIBE_TRACKS も受理し、Track Namespace Prefix に一致する video / audio / catalog の Track へ `SUBSCRIBE_TRACKS_ID` (0x36) 付きの PUBLISH を返します。そのため、SUBSCRIBE_TRACKS の購読者は publisher の再接続後に relay から届く新しい PUBLISH へ引き継げます。`PublishState::new` に `PublishConfig` を渡して作成します。
 
 ```rust
 use shiguredo_esp_moq::publish::{

@@ -105,6 +105,32 @@ impl MoqtClient {
         track_alias: u64,
         track_properties: TrackProperties,
     ) -> Result<u64> {
+        self.publish_track_with_parameters(
+            namespace,
+            track_name,
+            track_alias,
+            MessageParameters::new(),
+            track_properties,
+        )
+        .await
+    }
+
+    /// メッセージパラメータを指定して PUBLISH を発行し、REQUEST_OK または
+    /// REQUEST_ERROR が返るまで待つ (publisher 側)
+    ///
+    /// SUBSCRIBE_TRACKS の結果として PUBLISH を送るときは、受信した
+    /// SUBSCRIBE_TRACKS の Request ID を `SUBSCRIBE_TRACKS_ID` (0x36) に載せる
+    /// (draft-ietf-moq-transport-23 §9.19.21 (SUBSCRIBE_TRACKS_ID Parameter))。
+    /// 載せるのは呼び出し側の責務であり、`MoqtClient` は受け取ったパラメータに
+    /// C4M の AUTHORIZATION_TOKEN だけを追加する。
+    pub async fn publish_track_with_parameters(
+        &mut self,
+        namespace: TrackNamespace,
+        track_name: Vec<u8>,
+        track_alias: u64,
+        parameters: MessageParameters,
+        track_properties: TrackProperties,
+    ) -> Result<u64> {
         let request_id = {
             let mut session = lock_session(&self.session);
             session
@@ -112,7 +138,7 @@ impl MoqtClient {
                     namespace,
                     track_name,
                     track_alias,
-                    with_auth_parameters(MessageParameters::new(), &self.auth_tokens),
+                    with_auth_parameters(parameters, &self.auth_tokens),
                     track_properties,
                 )
                 .map_err(|e| TransportError::Internal(format!("send_publish: {e}")))?

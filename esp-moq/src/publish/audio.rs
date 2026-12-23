@@ -50,6 +50,9 @@ impl PublishState {
         frame: AudioFrame,
         audio_jobs: &tokio::sync::mpsc::Sender<AudioSendJob>,
     ) -> Result<(), String> {
+        // relay が購読をキャンセルした peer へ書き込むと Session がエラーを返すため、
+        // 送信前に確立済みの購読だけを残す
+        self.remove_terminated_peers();
         let group_id = next_group_id_at(unix_ms()?, &mut self.last_audio_group_id)?;
         let timestamp_us = frame.timestamp_us;
         let queue_wait_us = frame.completed_at.elapsed().as_micros() as u64;

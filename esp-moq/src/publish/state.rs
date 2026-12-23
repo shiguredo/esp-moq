@@ -22,6 +22,20 @@ pub(super) struct AudioPeer {
     pub(super) audio_config_sent: bool,
 }
 
+/// 受理した SUBSCRIBE_TRACKS 要求と、その要求から送った派生 PUBLISH の記録
+///
+/// prefix は REQUEST_UPDATE で更新されうる。同じ SUBSCRIBE_TRACKS から同じ Track を
+/// 二重に PUBLISH してはならない (draft-ietf-moq-transport-23 §9.5.2) ため、
+/// 送った Track の種類を記録する。
+pub(super) struct SubscribeTracksRequest {
+    /// SUBSCRIBE_TRACKS の Request ID
+    pub(super) request_id: u64,
+    /// 現在の Track Namespace Prefix
+    pub(super) prefix: TrackNamespace,
+    /// この要求から派生 PUBLISH を送った Track の種類
+    pub(super) sent: Vec<TrackKind>,
+}
+
 /// publish 状態。接続済みの MOQT クライアントでトラックを PUBLISH し、
 /// カタログ・映像・音声の Object を送る
 pub struct PublishState {
@@ -57,6 +71,8 @@ pub struct PublishState {
     pub(super) video_peers: Vec<VideoPeer>,
     /// 受信 SUBSCRIBE で確立した音声購読
     pub(super) audio_peers: Vec<AudioPeer>,
+    /// 受理した SUBSCRIBE_TRACKS 要求
+    pub(super) subscribe_tracks_requests: Vec<SubscribeTracksRequest>,
     /// relay 向けの音声 PUBLISH へ Audio Config 付きの最初の Object を送ったか
     pub(super) audio_config_sent: bool,
     /// 音声送信タスクのキューが満杯で落としたフレーム数
@@ -183,6 +199,9 @@ impl PublishState {
         frame: VideoFrame,
         timestamp_us: u64,
     ) -> Result<(), String> {
+        // relay が購読をキャンセルした peer へ書き込むと Session がエラーを返すため、
+        // 送信前に確立済みの購読だけを残す
+        self.remove_terminated_peers();
         if frame.is_keyframe {
             self.begin_video_group().await?;
         }
@@ -222,6 +241,21 @@ impl PublishState {
             .checked_add(1)
             .ok_or_else(|| "peer track alias counter overflowed".to_owned())?;
         Ok(alias)
+    }
+
+    /// 終端済みの peer 購読を一覧から除く
+    ///
+    /// relay は購読者からのキャンセルを受けると、その購読へ Object を送る必要がなくなる。
+    /// 終端済みの購読へ書き込むと Session がエラーを返すため、フレームを送る前に
+    /// 確立済みでない購読を取り除く。relay が要求を終端した通知は
+    /// `SessionEvent::RequestTerminated` のうち Malformed Track 以外はアプリへ
+    /// 配送されないため、送信直前に Session の状態を見て判定する。
+    pub(super) fn remove_terminated_peers(&mut self) {
+        let client = &self.client;
+        self.video_peers
+            .retain(|peer| client.subscription_is_established(peer.request_id));
+        self.audio_peers
+            .retain(|peer| client.subscription_is_established(peer.request_id));
     }
 }
 
@@ -263,6 +297,7 @@ impl PublishState {
             video_writer: None,
             video_peers: Vec::new(),
             audio_peers: Vec::new(),
+            subscribe_tracks_requests: Vec::new(),
             audio_config_sent: false,
             audio_send_queue_drops: 0,
             audio_frames_sent: 0,
