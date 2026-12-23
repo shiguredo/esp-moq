@@ -11,10 +11,8 @@ use esp_opus::frame_duration::FrameDuration;
 const AUDIO_WAVEFORM_POINTS: usize = 60;
 /// 1 フレーム (20 ms) の PCM サンプル数 (tab5_audio.h の値と一致させる)
 const AUDIO_FRAME_SAMPLES: usize = 960;
-/// Opus のチャンネル数 (1 = mono、MIC-L のみ)
-const OPUS_CHANNELS: u8 = 1;
-/// Opus の目標ビットレート (bps)
-const OPUS_BITRATE: u32 = 64000;
+/// stereo を含む 1 フレームの PCM バッファーの最大サンプル数
+const AUDIO_PCM_SAMPLES: usize = AUDIO_FRAME_SAMPLES * 2;
 /// Opus の complexity (0〜10)
 const OPUS_COMPLEXITY: u8 = 0;
 /// 1 フレームの長さ (マイクロ秒)
@@ -38,10 +36,11 @@ pub struct EncodedAudioFrame {
 pub fn init() -> Result<(), String> {
     crate::audio_input::init().map_err(|error| format!("audio initialization failed: {error}"))?;
 
+    let channel_count = channels();
     let config = EncoderConfig {
         sample_rate: crate::audio_input::sample_rate() as u32,
-        channels: OPUS_CHANNELS,
-        bitrate: OPUS_BITRATE,
+        channels: channel_count,
+        bitrate: bitrate(),
         frame_duration: FrameDuration::Ms20,
         application: Application::Audio,
         complexity: OPUS_COMPLEXITY,
@@ -52,7 +51,7 @@ pub fn init() -> Result<(), String> {
     let encoder = Encoder::new(&config)
         .map_err(|error| format!("Opus encoder initialization failed: {error}"))?;
     let expected_in_size =
-        AUDIO_FRAME_SAMPLES * usize::from(OPUS_CHANNELS) * core::mem::size_of::<i16>();
+        AUDIO_FRAME_SAMPLES * usize::from(channel_count) * core::mem::size_of::<i16>();
     if encoder.input_size() != expected_in_size {
         return Err(format!(
             "unexpected Opus input frame size: in_size={} expected={expected_in_size}",
@@ -74,9 +73,9 @@ pub fn init() -> Result<(), String> {
     Ok(())
 }
 
-/// Opus のチャンネル数
+/// Opus のチャンネル数 (1 = mono、2 = stereo)
 pub fn channels() -> u8 {
-    OPUS_CHANNELS
+    crate::config::CONFIG.opus_channels
 }
 
 /// Opus のサンプリングレート (Hz)
@@ -84,9 +83,9 @@ pub fn sample_rate() -> u32 {
     crate::audio_input::sample_rate() as u32
 }
 
-/// Opus の目標ビットレート (bps)
+/// Opus の目標ビットレート (bps)。cfg.toml の kbps 設定を bps へ換算する
 pub fn bitrate() -> u32 {
-    OPUS_BITRATE
+    crate::config::CONFIG.opus_bitrate_kbps * 1000
 }
 
 /// 1 音声フレームの長さ (マイクロ秒)
@@ -103,6 +102,17 @@ fn reset_encoder() -> Result<(), String> {
         .as_mut()
         .ok_or_else(|| "Opus encoder is not initialized".to_owned())?;
     encoder.reset().map_err(|error| error.to_string())
+}
+
+/// エンコーダーが推奨する 1 フレームの出力バッファーサイズ (バイト)
+fn output_size() -> Result<usize, String> {
+    let guard = OPUS_ENCODER
+        .lock()
+        .map_err(|_| "Opus encoder lock poisoned".to_owned())?;
+    let encoder = guard
+        .as_ref()
+        .ok_or_else(|| "Opus encoder is not initialized".to_owned())?;
+    Ok(encoder.output_size())
 }
 
 /// PCM 1 フレームを Opus エンコードし、パケット長とエンコード時間 (マイクロ秒) を返す
@@ -149,16 +159,25 @@ fn run_audio_worker(frame_tx: tokio::sync::mpsc::Sender<Result<EncodedAudioFrame
         return;
     }
     let frame_duration_us = frame_duration_us();
+    let channel_count = usize::from(channels());
     log::info!("audio worker started: frame_duration_us={frame_duration_us}");
 
-    // 20 ms / 64 kbps の CBR なら 1 フレーム 160 バイト、推奨出力バッファーは 260 バイト。
-    // 将来ビットレートを上げても収まるよう 512 バイト確保する。
-    let mut packet = vec![0u8; 512];
+    // 推奨出力バッファーはビットレートとチャンネル数で変わるため、
+    // 固定値ではなくエンコーダーが返すサイズを使う。
+    let mut packet = match output_size() {
+        Ok(size) => vec![0u8; size],
+        Err(error) => {
+            let _ = frame_tx.blocking_send(Err(error));
+            return;
+        }
+    };
     let mut dropped_frames = 0u64;
     let mut microphone_muted_applied = false;
     let mut waveform_read_failed = false;
     let mut waveform = [0i8; AUDIO_WAVEFORM_POINTS];
-    let mut pcm = [0i16; AUDIO_FRAME_SAMPLES];
+    // stereo のときは MIC-L と MIC-R の 2 倍のサンプルを 1 フレームで扱う。
+    let mut pcm = [0i16; AUDIO_PCM_SAMPLES];
+    let pcm_samples = AUDIO_FRAME_SAMPLES * channel_count;
     loop {
         // ミュート中は Opus へ渡す PCM をネイティブ側で無音にする。フレーム送信は
         // 続けて音声トラックのタイムラインを維持する。
@@ -176,12 +195,16 @@ fn run_audio_worker(frame_tx: tokio::sync::mpsc::Sender<Result<EncodedAudioFrame
         }
         crate::audio_input::set_microphone_muted(microphone_muted);
         let mut capture_end_us: i64 = 0;
-        if let Err(error) = crate::audio_input::read_frame(&mut pcm, &mut capture_end_us) {
+        if let Err(error) = crate::audio_input::read_frame(
+            &mut pcm[..pcm_samples],
+            channel_count,
+            &mut capture_end_us,
+        ) {
             let _ = frame_tx.blocking_send(Err(format!("audio capture failed: {error}")));
             log::warn!("audio worker stopped after a capture failure");
             return;
         }
-        let (out_len, encode_us) = match encode_opus(&pcm, &mut packet) {
+        let (out_len, encode_us) = match encode_opus(&pcm[..pcm_samples], &mut packet) {
             Ok(result) => result,
             Err(error) => {
                 let _ = frame_tx.blocking_send(Err(error.clone()));

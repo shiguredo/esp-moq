@@ -9,3 +9,7 @@ wifi_pass = ""
 # 例では namespace が `tab5-moq-example`、track が `catalog`。
 # CAT を使う場合は URL の末尾に `&cat=<base64>` を付ける (省略可)。
 moqt_uri = "moqt://example.com/#msf:tab5-moq-example--catalog"
+# Opus のビットレート (kbps)。32 または 64 を指定する。省略時は 32。
+opus_bitrate_kbps = 32
+# Opus のチャンネル数。1 = mono、2 = stereo。省略時は 1。
+opus_channels = 1

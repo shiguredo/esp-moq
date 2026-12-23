@@ -336,11 +336,23 @@ impl Es7210Input {
         Ok(())
     }
 
-    /// 4ch PCM を 1 フレーム読み、MIC-L (ch0) を mono PCM として返す
-    pub fn read_frame(&mut self, pcm: &mut [i16]) -> Result<(), Error> {
-        if pcm.len() < self.frame_samples {
+    /// 4ch PCM を 1 フレーム読み、指定したチャンネル数の PCM を返す
+    ///
+    /// `channels` は 1 (mono: MIC-L) または 2 (stereo: MIC-L と MIC-R)。
+    /// stereo は MIC-L と MIC-R を `[L, R, L, R, ...]` の順にインターリーブして返す。
+    /// チャンネル数が 1 でも 2 でもない場合は [`Error::InvalidConfig`] を返す。
+    pub fn read_frame(&mut self, pcm: &mut [i16], channels: usize) -> Result<(), Error> {
+        // 4ch の並びは [MIC-L, AEC, MIC-R, MIC-HP]。mono は ch0、stereo は ch0 と ch2 を
+        // 使い、AEC と MIC-HP は Opus へ渡さない。
+        let channel_offsets: &[usize] = match channels {
+            1 => &[0],
+            2 => &[0, 2],
+            _ => return Err(Error::InvalidConfig),
+        };
+        let required = self.frame_samples * channels;
+        if pcm.len() < required {
             return Err(Error::BufferTooSmall {
-                required: self.frame_samples,
+                required,
                 actual: pcm.len(),
             });
         }
@@ -357,12 +369,13 @@ impl Es7210Input {
                 code: ret,
             });
         }
-        // 4ch の並びは [MIC-L, AEC, MIC-R, MIC-HP]。mono は MIC-L (ch0) を使う。
         let mic_frame = unsafe {
             core::slice::from_raw_parts(self.mic_frame, self.frame_samples * TDM_CHANNELS)
         };
-        for (i, sample) in pcm.iter_mut().take(self.frame_samples).enumerate() {
-            *sample = mic_frame[i * TDM_CHANNELS];
+        for (index, sample) in pcm.iter_mut().take(required).enumerate() {
+            let frame_index = index / channels;
+            let channel_offset = channel_offsets[index % channels];
+            *sample = mic_frame[frame_index * TDM_CHANNELS + channel_offset];
         }
         Ok(())
     }

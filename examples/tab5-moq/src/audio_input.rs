@@ -110,11 +110,23 @@ pub fn start_session() -> Result<(), String> {
         .map_err(|error| format!("failed to discard stale microphone frames: {error}"))
 }
 
-/// 4ch PCM を 1 フレーム読み、MIC-L (ch0) を mono PCM として返す
-pub fn read_frame(pcm: &mut [i16], capture_end_us: &mut i64) -> Result<(), String> {
-    if pcm.len() < FRAME_SAMPLES {
+/// 4ch PCM を 1 フレーム読み、指定したチャンネル数の PCM を返す
+///
+/// `channels` は 1 (mono: MIC-L) または 2 (stereo: MIC-L と MIC-R)。
+/// stereo の場合は `[L, R, L, R, ...]` のインターリーブで
+/// `FRAME_SAMPLES * 2` サンプルを書く。
+pub fn read_frame(
+    pcm: &mut [i16],
+    channels: usize,
+    capture_end_us: &mut i64,
+) -> Result<(), String> {
+    if !matches!(channels, 1 | 2) {
+        return Err(format!("unsupported microphone channel count: {channels}"));
+    }
+    let required_samples = FRAME_SAMPLES * channels;
+    if pcm.len() < required_samples {
         return Err(format!(
-            "PCM buffer is too small: {} < {FRAME_SAMPLES}",
+            "PCM buffer is too small: {} < {required_samples}",
             pcm.len()
         ));
     }
@@ -126,7 +138,7 @@ pub fn read_frame(pcm: &mut [i16], capture_end_us: &mut i64) -> Result<(), Strin
         .ok_or_else(|| "audio input is not initialized".to_owned())?;
 
     mic.input
-        .read_frame(&mut pcm[..FRAME_SAMPLES])
+        .read_frame(&mut pcm[..required_samples], channels)
         .map_err(|error| format!("failed to read microphone frame: {error}"))?;
 
     // 読み出しが返った時点は 20 ms フレームの末尾に近い。フレーム先頭の時刻は
@@ -137,14 +149,15 @@ pub fn read_frame(pcm: &mut [i16], capture_end_us: &mut i64) -> Result<(), Strin
     *capture_end_us = now.as_micros() as i64;
 
     if mic.microphone_muted {
-        pcm[..FRAME_SAMPLES].fill(0);
+        pcm[..required_samples].fill(0);
     }
 
-    // 波形グラフ用に 20 ms の PCM を 60 点へ間引き、可視性のため約 8 倍へ増幅する。
+    // 波形グラフ用に 20 ms の MIC-L (ch0) の PCM を 60 点へ間引き、可視性のため約 8 倍へ
+    // 増幅する。stereo では L と R が交互に並ぶため、チャンネル数の分だけ間隔を広げる。
     // ゲインは固定で、発話が無いときやミュート中の無音は 0 になる。
     const WAVEFORM_STEP: usize = FRAME_SAMPLES / WAVEFORM_POINTS;
     for (i, point) in mic.waveform.iter_mut().enumerate() {
-        let scaled = (pcm[i * WAVEFORM_STEP] as i32 / 32).clamp(-100, 100);
+        let scaled = (pcm[i * WAVEFORM_STEP * channels] as i32 / 32).clamp(-100, 100);
         *point = scaled as i8;
     }
     Ok(())

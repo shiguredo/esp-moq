@@ -38,7 +38,7 @@ examples/tab5-moq/scripts/setup-tab5-moq.sh
 ### 設定
 
 `examples/tab5-moq/cfg.toml.example` を `examples/tab5-moq/cfg.toml` に
-コピーし、Wi-Fi と配信先を設定します。
+コピーし、Wi-Fi、配信先、音声の設定を書きます。
 
 ```bash
 cp examples/tab5-moq/cfg.toml.example examples/tab5-moq/cfg.toml
@@ -49,6 +49,8 @@ cp examples/tab5-moq/cfg.toml.example examples/tab5-moq/cfg.toml
 wifi_ssid = "..."
 wifi_pass = "..."
 moqt_uri = "moqt://example.com/#msf:tab5-moq-example--catalog"
+opus_bitrate_kbps = 32
+opus_channels = 1
 ```
 
 `moqt_uri` は必須で、`#msf:<namespace>--<track>` の `--` より前が Track Namespace です。
@@ -57,6 +59,15 @@ Track Namespace も必須で、既定値はありません。`--` の後ろは U
 
 C4M の CAT を使う場合は、`moqt_uri` の末尾に `&cat=<base64>` を付けます。
 `cat` は画面の URI 表示では常に伏せ字になります。
+
+音声の設定は次のとおりです。どちらも省略でき、既定値は 32 kbps の mono です。
+
+- `opus_bitrate_kbps`: Opus のビットレート (kbps)。32 または 64 を指定します。
+- `opus_channels`: Opus のチャンネル数。1 (mono、MIC-L のみ) または
+  2 (stereo、MIC-L と MIC-R) を指定します。
+
+32 kbps の stereo も指定できます。値が範囲外の場合はビルドエラーになります。
+設定はビルド時に埋め込まれるため、変更したら再ビルドして書き込みます。
 
 `cfg.toml` は `.gitignore` の対象です。
 認証情報をコミットしないでください。
