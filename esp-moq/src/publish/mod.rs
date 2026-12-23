@@ -173,7 +173,7 @@ pub struct AudioFrame {
 pub struct AudioWindowStats {
     /// 音声パケットレート (packets/s) × 100
     pub pps_x100: u32,
-    /// 音声のビットレート (kbps)
+    /// Opus エンコード後の音声ビットレート (kbps)
     pub bitrate_kbps: u32,
     /// エンコードの平均時間 (マイクロ秒)
     pub encode_avg_us: u32,
@@ -183,7 +183,7 @@ pub struct AudioWindowStats {
     pub queue_avg_us: u32,
     /// 送った音声フレームの累計
     pub frames_total: u64,
-    /// 送った音声ペイロードの累計バイト数
+    /// 送信先ごとに数えた音声ペイロードの累計バイト数
     pub bytes_total: u64,
 }
 

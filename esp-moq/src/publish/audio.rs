@@ -32,7 +32,7 @@ pub struct AudioSendResult {
     pub send_us: u64,
     /// 購読フィルターを通過したか
     pub passed: bool,
-    /// 通過した場合の payload バイト数
+    /// 通過した送信先ごとの payload バイト数の合計
     pub sent_payload_bytes: u64,
 }
 
@@ -173,7 +173,10 @@ impl PublishState {
         self.audio_frames_sent += 1;
         self.audio_bytes_sent += sent_payload_bytes;
         self.audio_window_frames += 1;
-        self.audio_window_bytes += sent_payload_bytes;
+        // ビットレートと平均パケット長は Opus エンコード後の 1 フレーム分の大きさで測る。
+        // 同じフレームを relay と各購読者へ送るため、送信先ごとのバイト数を使うと
+        // 購読者の人数だけ増えて、エンコードした音声のビットレートと食い違う。
+        self.audio_window_bytes += payload_len as u64;
         self.audio_window_encode_us += u64::from(encode_us);
         self.audio_window_send_us += send_us;
         self.audio_window_queue_us += queue_wait_us;

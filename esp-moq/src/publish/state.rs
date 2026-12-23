@@ -79,13 +79,13 @@ pub struct PublishState {
     pub(super) audio_send_queue_drops: u64,
     /// 音声 Object を送った累計フレーム数
     pub(super) audio_frames_sent: u64,
-    /// 音声 Object として送った累計ペイロードバイト数
+    /// 音声 Object として送信先ごとに送った累計ペイロードバイト数
     pub(super) audio_bytes_sent: u64,
     /// 音声の送信統計ウィンドウの開始時刻
     pub(super) audio_window_started: Instant,
     /// 統計ウィンドウ内で送った音声フレーム数
     pub(super) audio_window_frames: u64,
-    /// 統計ウィンドウ内で送った音声ペイロードの合計バイト数
+    /// 統計ウィンドウ内でエンコードした音声ペイロードの合計バイト数
     pub(super) audio_window_bytes: u64,
     /// 統計ウィンドウ内のエンコード時間合計 (マイクロ秒)
     pub(super) audio_window_encode_us: u64,
