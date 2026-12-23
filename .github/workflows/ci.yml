@@ -43,11 +43,17 @@ jobs:
       - name: clippy を実行する
         # .cargo/config.toml が ESP-IDF のターゲットを指定しているため、
         # ホストで実行する検査ではホストのトリプルを明示する
-        run: cargo clippy -p shiguredo_esp_moq --all-targets --locked --target "$(rustc -vV | sed -n 's/^host: //p')" -- -D warnings
+        run: >-
+          cargo clippy -p shiguredo_esp_moq --all-targets --locked
+          --target "$(rustc -vV | sed -n 's/^host: //p')" -- -D warnings
       - name: テストを実行する
-        run: cargo test -p shiguredo_esp_moq --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+        run: >-
+          cargo test -p shiguredo_esp_moq --locked
+          --target "$(rustc -vV | sed -n 's/^host: //p')"
       - name: rustdoc の警告を検査する
-        run: RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps -p shiguredo_esp_moq --target "$(rustc -vV | sed -n 's/^host: //p')"
+        run: >-
+          RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps -p shiguredo_esp_moq
+          --target "$(rustc -vV | sed -n 's/^host: //p')"
 
   esp-idf:
     name: ESP-IDF (shiguredo_esp_moq / ESP32-P4)
