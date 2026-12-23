@@ -210,6 +210,10 @@ impl PublishState {
     }
 
     /// 1 つの SUBSCRIBE_TRACKS 要求へ、指定した Track の派生 PUBLISH を送る
+    ///
+    /// PUBLISH_OK は待たず、送信だけを行う。ここで 1 件ずつ待つと、その間に届く
+    /// REQUEST_UPDATE を処理できず、relay の CONTROL_MESSAGE_TIMEOUT (0x11) を招く。
+    /// 受理は `RequestOkReceived`、拒否は `RequestErrorReceived` で処理する。
     async fn send_subscribe_tracks_publish(
         &mut self,
         subscribe_tracks_request_id: u64,
@@ -224,7 +228,7 @@ impl PublishState {
         let parameters = subscribe_tracks_publish_parameters(subscribe_tracks_request_id);
         let request_id = self
             .client
-            .publish_track_with_parameters(
+            .send_publish_with_parameters(
                 self.namespace.clone(),
                 name.to_vec(),
                 alias,
@@ -233,25 +237,53 @@ impl PublishState {
             )
             .await
             .map_err(|error| format!("failed to send a derived PUBLISH: {error}"))?;
-        match kind {
+        self.pending_derived_publishes.push(PendingDerivedPublish {
+            subscribe_tracks_request_id,
+            request_id,
+            kind,
+            alias,
+        });
+        tracing::info!(
+            "sent a derived PUBLISH (waiting for acceptance): subscribe_tracks_request_id={subscribe_tracks_request_id} request_id={request_id} alias={alias} kind={kind:?}"
+        );
+        Ok(())
+    }
+
+    /// 派生 PUBLISH が受理されたら、対応する購読を送信先へ登録する
+    ///
+    /// 受理前に登録すると、relay が PUBLISH を拒否した場合に送信先が残る。
+    /// そのため `RequestOkReceived` を待ってから登録する。
+    async fn accept_derived_publish(&mut self, request_id: u64) -> Result<(), String> {
+        let Some(index) = self
+            .pending_derived_publishes
+            .iter()
+            .position(|pending| pending.request_id == request_id)
+        else {
+            return Ok(());
+        };
+        let pending = self.pending_derived_publishes.remove(index);
+        match pending.kind {
             TrackKind::Video => self.video_peers.push(VideoPeer {
                 request_id,
-                alias,
+                alias: pending.alias,
                 writer: None,
             }),
             TrackKind::Audio => self.audio_peers.push(AudioPeer {
                 request_id,
-                alias,
+                alias: pending.alias,
                 audio_config_sent: false,
             }),
             TrackKind::Catalog => {
                 // 確立した購読へ現在のカタログをすぐ送る。カタログを更新する経路を
                 // 追加するときは、この購読へも送る必要がある
-                self.send_catalog_to(request_id, alias).await?;
+                self.send_catalog_to(request_id, pending.alias).await?;
             }
         }
         tracing::info!(
-            "sent a derived PUBLISH: subscribe_tracks_request_id={subscribe_tracks_request_id} request_id={request_id} alias={alias} kind={kind:?}"
+            "derived PUBLISH accepted: subscribe_tracks_request_id={} request_id={request_id} alias={} kind={:?}",
+            pending.subscribe_tracks_request_id,
+            pending.alias,
+            pending.kind
         );
         Ok(())
     }
@@ -313,6 +345,34 @@ impl PublishState {
                 // 確立済みの派生 PUBLISH は維持し、要求の記録だけを破棄する
                 self.subscribe_tracks_requests
                     .retain(|request| request.request_id != request_id);
+                Ok(true)
+            }
+            ClientEvent::Session(SessionEvent::RequestOkReceived { request_id, .. }) => {
+                // SUBSCRIBE_TRACKS の結果として送った派生 PUBLISH の受理。
+                // 初期 PUBLISH の受理も届くが、pending に無ければ何もしない
+                self.accept_derived_publish(request_id).await?;
+                Ok(true)
+            }
+            ClientEvent::Session(SessionEvent::RequestErrorReceived {
+                request_id,
+                error_code,
+                reason,
+                ..
+            }) => {
+                if let Some(index) = self
+                    .pending_derived_publishes
+                    .iter()
+                    .position(|pending| pending.request_id == request_id)
+                {
+                    let pending = self.pending_derived_publishes.remove(index);
+                    tracing::warn!(
+                        "derived PUBLISH rejected: subscribe_tracks_request_id={} request_id={request_id} alias={} kind={:?} error_code={error_code} reason={}",
+                        pending.subscribe_tracks_request_id,
+                        pending.alias,
+                        pending.kind,
+                        crate::sanitize_for_log(reason.as_str())
+                    );
+                }
                 Ok(true)
             }
             ClientEvent::Session(_) => Ok(true),

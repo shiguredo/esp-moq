@@ -76,8 +76,8 @@ impl MoqtClient {
     ///
     /// session の注目イベント (GoawayReceived / GoawayDrainReady / CloseSession / PeerClosed /
     /// PublishDoneReceived / ResetDataStream / OpenFillFetchStream / FetchOkReceived /
-    /// TrackStatusUnsupported / RequestErrorReceived) に加えて、peer (MOQT relay) から届いた要求を
-    /// [`ClientEvent::Request`]、REQUEST_UPDATE を [`ClientEvent::RequestUpdate`] として返す。
+    /// TrackStatusUnsupported / RequestErrorReceived / RequestOkReceived) に加えて、peer (MOQT relay) から
+    /// 届いた要求を [`ClientEvent::Request`]、REQUEST_UPDATE を [`ClientEvent::RequestUpdate`] として返す。
     /// 未処理の要求が溜まっている場合はそちらを優先して返す (アプリ向けキュー
     /// (`incoming_updates` / `incoming_requests`) は notable イベントより優先する)。
     /// REQUEST_UPDATE は応答を待たせると peer の control message timeout を招くため、
@@ -91,6 +91,8 @@ impl MoqtClient {
     /// 同期 API として戻り値でも失敗を返すため、同じ request の拒否がこのイベントでも
     /// 届き得る (戻り値は同期 API の失敗、イベントはセッションの通知であり、Retry Interval と
     /// Error Details はイベントにだけ載る)。
+    /// `RequestOkReceived` は自側が送った PUBLISH などの受理であり、応答を待たずに
+    /// 送った派生 PUBLISH の送信先登録に使う。
     ///
     /// `tokio::select!` の分岐が破棄されても、受信した入力や送出途中の指示は失われない。
     /// 次の駆動時には、保留中の I/O を最初から繰り返さず、続きから処理する。

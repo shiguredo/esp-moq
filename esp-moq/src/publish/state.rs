@@ -36,6 +36,18 @@ pub(super) struct SubscribeTracksRequest {
     pub(super) sent: Vec<TrackKind>,
 }
 
+/// SUBSCRIBE_TRACKS の結果として送った派生 PUBLISH の受理待ち
+pub(super) struct PendingDerivedPublish {
+    /// 元の SUBSCRIBE_TRACKS の Request ID
+    pub(super) subscribe_tracks_request_id: u64,
+    /// 派生 PUBLISH の Request ID
+    pub(super) request_id: u64,
+    /// 派生 PUBLISH の Track 種別
+    pub(super) kind: TrackKind,
+    /// 派生 PUBLISH の Track Alias
+    pub(super) alias: u64,
+}
+
 /// publish 状態。接続済みの MOQT クライアントでトラックを PUBLISH し、
 /// カタログ・映像・音声の Object を送る
 pub struct PublishState {
@@ -73,6 +85,8 @@ pub struct PublishState {
     pub(super) audio_peers: Vec<AudioPeer>,
     /// 受理した SUBSCRIBE_TRACKS 要求
     pub(super) subscribe_tracks_requests: Vec<SubscribeTracksRequest>,
+    /// SUBSCRIBE_TRACKS の結果として送り、受理を待っている派生 PUBLISH
+    pub(super) pending_derived_publishes: Vec<PendingDerivedPublish>,
     /// relay 向けの音声 PUBLISH へ Audio Config 付きの最初の Object を送ったか
     pub(super) audio_config_sent: bool,
     /// 音声送信タスクのキューが満杯で落としたフレーム数
@@ -298,6 +312,7 @@ impl PublishState {
             video_peers: Vec::new(),
             audio_peers: Vec::new(),
             subscribe_tracks_requests: Vec::new(),
+            pending_derived_publishes: Vec::new(),
             audio_config_sent: false,
             audio_send_queue_drops: 0,
             audio_frames_sent: 0,

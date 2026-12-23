@@ -361,6 +361,21 @@ fn request_error_is_notable_event() {
     assert!(is_notable_event(&event));
 }
 
+/// 自側が送った PUBLISH の受理は、派生 PUBLISH の送信先登録に使うため notable である
+#[test]
+fn request_ok_is_notable_event() {
+    let event = SessionEvent::RequestOkReceived {
+        request_id: 8,
+        request_kind: RequestKind::Publish,
+        track_properties: TrackProperties::new(),
+        parameters: MessageParameters::new(),
+    };
+    assert!(
+        is_notable_event(&event),
+        "PUBLISH の受理は notable であること"
+    );
+}
+
 /// Malformed Track による request の終端はアプリが観測する notable イベントである
 ///
 /// draft-ietf-moq-transport-23 §12.1 (Malformed Tracks) は、Malformed Track を検出した

@@ -145,6 +145,10 @@ pub(super) fn is_notable_event(event: &SessionEvent) -> bool {
             | SessionEvent::NamespaceReceived { .. }
             | SessionEvent::NamespaceDoneReceived { .. }
             | SessionEvent::PublishSkippedReceived { .. }
+            // RequestOkReceived は自側が送った PUBLISH などの受理である。
+            // SUBSCRIBE_TRACKS の結果として送る派生 PUBLISH は、ここで受理を観測して
+            // 送信先へ登録する必要があるため、アプリへ配送する
+            | SessionEvent::RequestOkReceived { .. }
     )
 }
 

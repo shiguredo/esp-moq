@@ -115,15 +115,14 @@ impl MoqtClient {
         .await
     }
 
-    /// メッセージパラメータを指定して PUBLISH を発行し、REQUEST_OK または
-    /// REQUEST_ERROR が返るまで待つ (publisher 側)
+    /// メッセージパラメータを指定して PUBLISH を送り、応答を待たずに Request ID を返す
     ///
-    /// SUBSCRIBE_TRACKS の結果として PUBLISH を送るときは、受信した
-    /// SUBSCRIBE_TRACKS の Request ID を `SUBSCRIBE_TRACKS_ID` (0x36) に載せる
-    /// (draft-ietf-moq-transport-23 §9.19.21 (SUBSCRIBE_TRACKS_ID Parameter))。
-    /// 載せるのは呼び出し側の責務であり、`MoqtClient` は受け取ったパラメータに
-    /// C4M の AUTHORIZATION_TOKEN だけを追加する。
-    pub async fn publish_track_with_parameters(
+    /// SUBSCRIBE_TRACKS の結果として複数の Track へ PUBLISH を送るとき、1 件ずつ
+    /// REQUEST_OK を待つと、その間の REQUEST_UPDATE を処理できず、relay の
+    /// CONTROL_MESSAGE_TIMEOUT を招く。送信だけを行い、受理は
+    /// `SessionEvent::RequestOkReceived`、拒否は `SessionEvent::RequestErrorReceived`
+    /// で観測する。
+    pub async fn send_publish_with_parameters(
         &mut self,
         namespace: TrackNamespace,
         track_name: Vec<u8>,
@@ -149,6 +148,34 @@ impl MoqtClient {
             request_id,
             track_alias
         );
+        Ok(request_id)
+    }
+
+    /// メッセージパラメータを指定して PUBLISH を発行し、REQUEST_OK または
+    /// REQUEST_ERROR が返るまで待つ (publisher 側)
+    ///
+    /// SUBSCRIBE_TRACKS の結果として PUBLISH を送るときは、受信した
+    /// SUBSCRIBE_TRACKS の Request ID を `SUBSCRIBE_TRACKS_ID` (0x36) に載せる
+    /// (draft-ietf-moq-transport-23 §9.19.21 (SUBSCRIBE_TRACKS_ID Parameter))。
+    /// 載せるのは呼び出し側の責務であり、`MoqtClient` は受け取ったパラメータに
+    /// C4M の AUTHORIZATION_TOKEN だけを追加する。
+    pub async fn publish_track_with_parameters(
+        &mut self,
+        namespace: TrackNamespace,
+        track_name: Vec<u8>,
+        track_alias: u64,
+        parameters: MessageParameters,
+        track_properties: TrackProperties,
+    ) -> Result<u64> {
+        let request_id = self
+            .send_publish_with_parameters(
+                namespace,
+                track_name,
+                track_alias,
+                parameters,
+                track_properties,
+            )
+            .await?;
         self.wait_subscription_resolved(request_id).await?;
         Ok(request_id)
     }

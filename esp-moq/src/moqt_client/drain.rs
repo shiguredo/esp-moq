@@ -287,9 +287,17 @@ impl SessionDriver {
                     );
                     self.notable_events.push_back(ev);
                 }
+                ev @ SessionEvent::RequestOkReceived { .. } => {
+                    // 自側が送った PUBLISH などの受理をアプリへ配送する。SUBSCRIBE_TRACKS の
+                    // 結果として送る派生 PUBLISH は、受理後に送信先へ登録する必要がある
+                    debug_assert!(
+                        is_notable_event(&ev),
+                        "notable event predicate is inconsistent with this arm"
+                    );
+                    self.notable_events.push_back(ev);
+                }
                 ev @ (SessionEvent::Established
                 | SessionEvent::RequestTerminated { .. }
-                | SessionEvent::RequestOkReceived { .. }
                 | SessionEvent::PublishStateNotifyReceived { .. }
                 | SessionEvent::SendPaddingStream { .. }
                 | SessionEvent::SendPaddingDatagram { .. }) => {
