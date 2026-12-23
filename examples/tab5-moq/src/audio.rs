@@ -42,8 +42,7 @@ pub fn init() -> Result<(), String> {
         channels: channel_count,
         bitrate: bitrate(),
         frame_duration: FrameDuration::Ms20,
-        // 32 kbps の音声では、音楽向けの Audio より音声向けの Voip の方が聞き取りやすい
-        application: Application::Voip,
+        application: Application::Audio,
         complexity: OPUS_COMPLEXITY,
         fec: false,
         dtx: false,

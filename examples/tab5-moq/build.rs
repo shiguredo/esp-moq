@@ -25,7 +25,7 @@ struct AppConfig {
 ///
 /// `cfg.toml` が無いときはエラーにする。Track Namespace は `moqt_uri` の
 /// `#msf:` fragment に含める。`moqt_uri` は必須で、既定値を持たない。
-/// 音声設定は省略でき、既定は 32 kbps の mono にする。
+/// 音声設定は省略でき、既定は 64 kbps の mono にする。
 fn load_app_config(path: &Path) -> Result<AppConfig, String> {
     let contents = match fs::read_to_string(path) {
         Ok(contents) => contents,
@@ -77,7 +77,7 @@ fn load_app_config(path: &Path) -> Result<AppConfig, String> {
     }
     // 音声設定は値の範囲をここで絞る。実行時に Opus エンコーダーを開く前に
     // 設定ミスをビルド時に見つけられるようにする。
-    let opus_bitrate_kbps = integer("opus_bitrate_kbps", 32)?;
+    let opus_bitrate_kbps = integer("opus_bitrate_kbps", 64)?;
     if !matches!(opus_bitrate_kbps, 32 | 64) {
         return Err(format!(
             "opus_bitrate_kbps in {} must be 32 or 64",

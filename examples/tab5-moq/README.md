@@ -49,7 +49,7 @@ cp examples/tab5-moq/cfg.toml.example examples/tab5-moq/cfg.toml
 wifi_ssid = "..."
 wifi_pass = "..."
 moqt_uri = "moqt://example.com/#msf:tab5-moq-example--catalog"
-opus_bitrate_kbps = 32
+opus_bitrate_kbps = 64
 opus_channels = 1
 ```
 
@@ -60,7 +60,7 @@ Track Namespace も必須で、既定値はありません。`--` の後ろは U
 C4M の CAT を使う場合は、`moqt_uri` の末尾に `&cat=<base64>` を付けます。
 `cat` は画面の URI 表示では常に伏せ字になります。
 
-音声の設定は次のとおりです。どちらも省略でき、既定値は 32 kbps の mono です。
+音声の設定は次のとおりです。どちらも省略でき、既定値は 64 kbps の mono です。
 
 - `opus_bitrate_kbps`: Opus のビットレート (kbps)。32 または 64 を指定します。
 - `opus_channels`: Opus のチャンネル数。1 (mono、MIC-L のみ) または

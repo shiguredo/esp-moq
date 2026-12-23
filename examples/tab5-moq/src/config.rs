@@ -16,7 +16,7 @@ pub struct Config {
     pub wifi_pass: &'static str,
     /// 配信先の MOQT URL (`#msf:` fragment に Track Namespace を含む)
     pub moqt_uri: &'static str,
-    /// Opus の目標ビットレート (kbps)。32 または 64 (省略時は 32)
+    /// Opus の目標ビットレート (kbps)。32 または 64 (省略時は 64)
     pub opus_bitrate_kbps: u32,
     /// Opus のチャンネル数 (1 = mono、2 = stereo。省略時は 1)
     pub opus_channels: u8,
