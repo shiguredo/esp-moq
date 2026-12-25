@@ -113,7 +113,7 @@ ISRG Root X2 を組み込んでいます。利用する接続先に合わせて�
 
 [![Image from Gyazo](https://i.gyazo.com/thumb/600/3ccd4de13a17d1e76e8e7ac2363fb143.jpg)](https://gyazo.com/3ccd4de13a17d1e76e8e7ac2363fb143)
 
-*[Sora Labo](https://sora-labo.shiguredo.app/) の Sora MoQ へ配信している様子*
+*[Sora Labo](https://sora-labo.shiguredo.app/) の MoQ Relay Moegi へ配信している様子*
 
 ## 対応予定
 

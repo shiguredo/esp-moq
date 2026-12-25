@@ -90,7 +90,7 @@ Sora Labo で発行した `MOQT URI` を使って Tab5 から配信し、MOQT De
 #### 1. Sora Labo で接続情報を発行する
 
 1. Sora Labo のホーム画面を開く
-2. 「Sora MoQ の接続に必要な情報」でトークン署名鍵を生成する
+2. 「MoQ Relay Moegi の接続に必要な情報」でトークン署名鍵を生成する
 3. チャネル名を入力して「発行」を押す
 4. 表示された `MOQT URI` と `MOQT DevTools の URL` を控える
 
