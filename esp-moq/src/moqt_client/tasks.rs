@@ -135,7 +135,7 @@ pub(super) fn spawn_peer_bidi_accept_task(
                     read_rejected_request_stream(stream, tx, None).await;
                     return;
                 };
-                let (stop_tx, mut stop_rx) = mpsc::channel::<StopSendingCommand>(1);
+                let (stop_tx, stop_rx) = mpsc::channel::<StopSendingCommand>(1);
                 if tx
                     .send(BidiMessage::PeerRequest {
                         request_id,
@@ -148,39 +148,9 @@ pub(super) fn spawn_peer_bidi_accept_task(
                 {
                     return;
                 }
-                loop {
-                    tokio::select! {
-                        biased;
-                        command = stop_rx.recv() => {
-                            if let Some(command) = command {
-                                let result = stream.stop_sending(command.error_code).await;
-                                let _ = command.ack.send(result);
-                            }
-                            break;
-                        }
-                        message = stream.recv_message() => {
-                            match message {
-                                Ok(message) => {
-                                    let is_closed = matches!(message, StreamRead::Closed(_));
-                                    if tx
-                                        .send(BidiMessage::Response(request_id, Ok(message)))
-                                        .await
-                                        .is_err()
-                                        || is_closed
-                                    {
-                                        break;
-                                    }
-                                }
-                                Err(e) => {
-                                    let _ = tx
-                                        .send(BidiMessage::Response(request_id, Err(e)))
-                                        .await;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
+                // 開始メッセージ以降の受信は、自側が開いた bidi 要求と同じ受信タスクへ
+                // 任せる。停止指示と通常の受信を同じ biased select で扱う。
+                let _reader = spawn_bidi_recv_task(request_id, stream, tx, stop_rx);
             });
         }
     })

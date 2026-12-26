@@ -39,6 +39,17 @@ pub struct FetchResponseWriter {
     encoder: FetchStreamEncoder,
 }
 
+/// End of Range の種類
+#[derive(Debug, Clone, Copy)]
+enum EndOfRangeKind {
+    /// その範囲に Object が存在しない
+    NonExistent,
+    /// その範囲に Object が存在するか不明
+    Unknown,
+    /// その範囲の Object は Gone
+    Gone,
+}
+
 impl FetchResponseWriter {
     /// Object を 1 件書く
     ///
@@ -82,13 +93,8 @@ impl FetchResponseWriter {
     ///
     /// エンコードの規則 (直前の Location との順序など) に反する場合は [`TransportError`] になる。
     pub async fn write_end_of_non_existent_range(&mut self, location: Location) -> Result<()> {
-        self.data_plane.send_fetch_end_of_range(self.stream_id)?;
-        let mut buf = Vec::new();
-        self.encoder
-            .encode_end_of_non_existent_range(location.group_id, location.object_id, &mut buf)
-            .map_err(|e| TransportError::Internal(format!("fetch end of range encode: {e}")))?;
-        self.stream.send(buf).await?;
-        Ok(())
+        self.write_end_of_range(location, EndOfRangeKind::NonExistent)
+            .await
     }
 
     /// End of Unknown Range を書く
@@ -100,13 +106,8 @@ impl FetchResponseWriter {
     ///
     /// エンコードの規則 (直前の Location との順序など) に反する場合は [`TransportError`] になる。
     pub async fn write_end_of_unknown_range(&mut self, location: Location) -> Result<()> {
-        self.data_plane.send_fetch_end_of_range(self.stream_id)?;
-        let mut buf = Vec::new();
-        self.encoder
-            .encode_end_of_unknown_range(location.group_id, location.object_id, &mut buf)
-            .map_err(|e| TransportError::Internal(format!("fetch end of range encode: {e}")))?;
-        self.stream.send(buf).await?;
-        Ok(())
+        self.write_end_of_range(location, EndOfRangeKind::Unknown)
+            .await
     }
 
     /// End of Gone Range を書く
@@ -124,11 +125,32 @@ impl FetchResponseWriter {
     ///
     /// エンコードの規則 (直前の Location との順序など) に反する場合は [`TransportError`] になる。
     pub async fn write_end_of_gone_range(&mut self, location: Location) -> Result<()> {
+        self.write_end_of_range(location, EndOfRangeKind::Gone)
+            .await
+    }
+
+    /// 種類に応じた End of Range を書く
+    async fn write_end_of_range(&mut self, location: Location, kind: EndOfRangeKind) -> Result<()> {
         self.data_plane.send_fetch_end_of_range(self.stream_id)?;
         let mut buf = Vec::new();
-        self.encoder
-            .encode_end_of_gone_range(location.group_id, location.object_id, &mut buf)
-            .map_err(|e| TransportError::Internal(format!("fetch end of range encode: {e}")))?;
+        let encoded = match kind {
+            EndOfRangeKind::NonExistent => self.encoder.encode_end_of_non_existent_range(
+                location.group_id,
+                location.object_id,
+                &mut buf,
+            ),
+            EndOfRangeKind::Unknown => self.encoder.encode_end_of_unknown_range(
+                location.group_id,
+                location.object_id,
+                &mut buf,
+            ),
+            EndOfRangeKind::Gone => self.encoder.encode_end_of_gone_range(
+                location.group_id,
+                location.object_id,
+                &mut buf,
+            ),
+        };
+        encoded.map_err(|e| TransportError::Internal(format!("fetch end of range encode: {e}")))?;
         self.stream.send(buf).await?;
         Ok(())
     }
