@@ -293,9 +293,21 @@ impl StreamHandle {
     /// 捨てて新しい payload を積む。音声は再送されないため、古いフレームを待って
     /// publisher タスクを詰まらせるより、新しいフレームを優先する。
     pub async fn send_datagram_nowait(&self, data: &[u8]) -> Result<(), TransportError> {
+        self.send_datagram_nowait_owned(data.to_vec()).await
+    }
+
+    /// 所有権付きの datagram を待たずに送信する (publisher の音声向け)
+    ///
+    /// [`Self::send_datagram_nowait`] と同じ動作だが、入力スライスを内部で
+    /// 作り直さないため、すでに `Vec<u8>` を持っている呼び出し側は余分な
+    /// コピーと割り当てを避けられる。
+    pub(crate) async fn send_datagram_nowait_owned(
+        &self,
+        data: Vec<u8>,
+    ) -> Result<(), TransportError> {
         match self {
             StreamHandle::Quic(handle) => handle
-                .send_datagram_nowait(data.to_vec())
+                .send_datagram_nowait(data)
                 .await
                 .map_err(|e| TransportError::Quic(format!("datagram send error: {e}"))),
         }

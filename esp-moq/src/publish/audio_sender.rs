@@ -19,36 +19,39 @@ pub async fn send_audio_datagram(
     properties: &LocProperties,
     payload: &[u8],
 ) -> Result<ObjectFilterOutcome, String> {
-    let properties_data = Some(
-        properties
-            .encode()
-            .map_err(|error| format!("failed to encode audio LOC properties: {error}"))?,
-    );
+    let properties_data = properties
+        .encode()
+        .map_err(|error| format!("failed to encode audio LOC properties: {error}"))?;
     let object_id = 0u64;
     let datagram = ObjectDatagram {
         track_alias,
         group_id,
         object_id,
         publisher_priority: Some(PUBLISHER_PRIORITY),
-        properties_data: properties_data.clone(),
+        properties_data: Some(properties_data),
         end_of_group: false,
         status: None,
     };
-    let header = datagram
+    let mut datagram_bytes = datagram
         .encode()
         .map_err(|error| format!("failed to encode an audio OBJECT_DATAGRAM: {error}"))?;
-    let total_len = header.len().saturating_add(payload.len());
+    let total_len = datagram_bytes.len().saturating_add(payload.len());
     if total_len > AUDIO_DATAGRAM_MAX_SIZE {
         return Err(format!(
             "audio OBJECT_DATAGRAM is too large: {total_len} bytes (maximum {AUDIO_DATAGRAM_MAX_SIZE})"
         ));
     }
+    // ヘッダーのエンコード後は properties_data を購読フィルター評価と Session へ
+    // そのまま渡せるため、ヘッダー用に複製せず所有権を移す。
+    let properties_data = datagram
+        .properties_data
+        .expect("an audio object datagram always has properties_data");
     let outcome = data_plane
         .send_object_datagram(
             request_id,
             group_id,
             object_id,
-            properties_data,
+            Some(properties_data),
             None,
             false,
         )
@@ -56,11 +59,9 @@ pub async fn send_audio_datagram(
     if outcome == ObjectFilterOutcome::Skip {
         return Ok(outcome);
     }
-    let mut buf = Vec::with_capacity(total_len);
-    buf.extend_from_slice(&header);
-    buf.extend_from_slice(payload);
+    datagram_bytes.extend_from_slice(payload);
     handle
-        .send_datagram_nowait(&buf)
+        .send_datagram_nowait_owned(datagram_bytes)
         .await
         .map_err(|error| format!("failed to send an audio datagram: {error}"))?;
     Ok(outcome)
