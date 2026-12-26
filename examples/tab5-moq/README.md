@@ -49,11 +49,15 @@ cp examples/tab5-moq/cfg.toml.example examples/tab5-moq/cfg.toml
 wifi_ssid = "..."
 wifi_pass = "..."
 moqt_uri = "moqt://example.com/#msf:tab5-moq-example--catalog"
+video_target_bitrate_bps = 2000000
 ```
 
 `moqt_uri` は必須で、`#msf:<namespace>--<track>` の `--` より前が Track Namespace です。
 Track Namespace も必須で、既定値はありません。`--` の後ろは URL が指す track 名で、
 例では `catalog` です。
+
+`video_target_bitrate_bps` は映像の目標ビットレート (ビット毎秒) で、省略時は
+2000000 です。フォールバック時は 900000 と目標値の小さい方を使います。
 
 C4M の CAT を使う場合は、`moqt_uri` の末尾に `&cat=<base64>` を付けます。
 `cat` は画面の URI 表示では常に伏せ字になります。

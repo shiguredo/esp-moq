@@ -55,20 +55,28 @@ const AUDIO_WORKER_CORE: i32 = 1;
 const AUDIO_QUEUE_FRAMES: usize = 10;
 /// H.264 のフレームレート
 pub const VIDEO_FPS: u8 = 20;
-/// H.264 の目標ビットレート (ビット毎秒)
-pub const VIDEO_BITRATE: u32 = 2_000_000;
+/// H.264 の目標ビットレート (ビット毎秒、`cfg.toml` の `video_target_bitrate_bps`)
+pub const VIDEO_BITRATE: u32 = crate::config::CONFIG.video_target_bitrate_bps;
+/// フォールバック時のビットレート上限
+///
+/// 目標ビットレートが上限以下のときは目標値と同じにして、フォールバックしない。
+const FALLBACK_VIDEO_BITRATE_MAX: u32 = 900_000;
 /// 送信キューが詰まったときに落とす H.264 のビットレート
-pub const FALLBACK_VIDEO_BITRATE: u32 = 900_000;
+pub const FALLBACK_VIDEO_BITRATE: u32 = if VIDEO_BITRATE < FALLBACK_VIDEO_BITRATE_MAX {
+    VIDEO_BITRATE
+} else {
+    FALLBACK_VIDEO_BITRATE_MAX
+};
 /// 1 秒窓の平均送信時間がこの値を超えたら送信キューが詰まっているとみなす
 ///
-/// 実機の 2 Mbps 設定では平常値が 22〜24 ms 程度で、従来の 25 ms は平常値に近すぎた。
-/// 単発の揺らぎで 900 kbps へ落ちないよう、連続窓と復帰条件と合わせて余裕を取る。
+/// 既定の 2 Mbps 設定では平常値が 22〜24 ms 程度で、従来の 25 ms は平常値に近すぎた。
+/// 単発の揺らぎでフォールバックしないよう、連続窓と復帰条件と合わせて余裕を取る。
 pub const CONGESTION_SEND_US: u128 = 60_000;
 /// 混雑した窓がこの回数続いたらフォールバックする
 const CONGESTION_WINDOWS: u32 = 3;
 /// フォールバック後、送信待ちがこの値以下の窓が続いたら復帰を検討する
 const RECOVERY_SEND_US: u128 = 30_000;
-/// フォールバック後、送信待ちが `RECOVERY_SEND_US` 以下の窓がこの回数続いたら 2 Mbps に戻す
+/// フォールバック後、送信待ちが `RECOVERY_SEND_US` 以下の窓がこの回数続いたら目標値に戻す
 const RECOVERY_STABLE_WINDOWS: u32 = 20;
 /// H.264 の IDR 間隔 (フレーム数)。20 fps で 10 秒
 pub const VIDEO_GOP: u8 = 200;

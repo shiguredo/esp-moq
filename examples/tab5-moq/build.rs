@@ -10,11 +10,15 @@ use std::env;
 use std::fs;
 use std::path::Path;
 
+/// 映像の目標ビットレートの既定値 (ビット毎秒)
+const DEFAULT_VIDEO_TARGET_BITRATE_BPS: u32 = 2_000_000;
+
 /// `cfg.toml` の `[tab5-moq]` セクションから読んだアプリの設定
 struct AppConfig {
     wifi_ssid: String,
     wifi_pass: String,
     moqt_uri: String,
+    video_target_bitrate_bps: u32,
 }
 
 /// `cfg.toml` の `[tab5-moq]` セクションからアプリの設定を読む
@@ -48,6 +52,24 @@ fn load_app_config(path: &Path) -> Result<AppConfig, String> {
             None => Ok(default.to_owned()),
         }
     };
+    let positive_u32 = |key: &str, default: u32| -> Result<u32, String> {
+        match section.get(key) {
+            Some(value) => {
+                let integer = value
+                    .as_integer()
+                    .ok_or_else(|| format!("{key} in {} is not an integer", path.display()))?;
+                if integer <= 0 {
+                    return Err(format!(
+                        "{key} in {} must be greater than zero",
+                        path.display()
+                    ));
+                }
+                u32::try_from(integer)
+                    .map_err(|_| format!("{key} in {} is too large", path.display()))
+            }
+            None => Ok(default),
+        }
+    };
     let moqt_uri = section
         .get("moqt_uri")
         .ok_or_else(|| format!("moqt_uri in {} is required", path.display()))?
@@ -66,6 +88,10 @@ fn load_app_config(path: &Path) -> Result<AppConfig, String> {
         wifi_ssid: string("wifi_ssid", "")?,
         wifi_pass: string("wifi_pass", "")?,
         moqt_uri,
+        video_target_bitrate_bps: positive_u32(
+            "video_target_bitrate_bps",
+            DEFAULT_VIDEO_TARGET_BITRATE_BPS,
+        )?,
     })
 }
 
@@ -99,8 +125,9 @@ fn main() {
          wifi_ssid: {:?},\n    \
          wifi_pass: {:?},\n    \
          moqt_uri: {:?},\n\
+         video_target_bitrate_bps: {},\n\
          }};\n",
-        config.wifi_ssid, config.wifi_pass, config.moqt_uri
+        config.wifi_ssid, config.wifi_pass, config.moqt_uri, config.video_target_bitrate_bps
     );
     fs::write(&generated_path, generated).expect("failed to write the generated config");
 }

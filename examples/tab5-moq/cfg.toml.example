@@ -9,3 +9,6 @@ wifi_pass = ""
 # 例では namespace が `tab5-moq-example`、track が `catalog`。
 # CAT を使う場合は URL の末尾に `&cat=<base64>` を付ける (省略可)。
 moqt_uri = "moqt://example.com/#msf:tab5-moq-example--catalog"
+# 映像の目標ビットレート (ビット毎秒、省略時は 2000000)。
+# 正の整数で指定する。フォールバック時は 900000 と目標値の小さい方を使う。
+video_target_bitrate_bps = 2000000

@@ -98,7 +98,7 @@ pub(super) fn update_stat_cards(stats: &StatsSnapshot) {
     if stats.fallback_active != 0 {
         set_label_text(
             ui.stat_sub_labels[STAT_CARD_H264_TARGET],
-            "FALLBACK 900 kbps",
+            &format!("FALLBACK {} kbps", stats.fallback_kbps),
         );
         unsafe {
             lv::lv_obj_set_style_text_color(

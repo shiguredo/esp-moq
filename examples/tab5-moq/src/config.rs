@@ -15,6 +15,8 @@ pub struct Config {
     pub wifi_pass: &'static str,
     /// 配信先の MOQT URL (`#msf:` fragment に Track Namespace を含む)
     pub moqt_uri: &'static str,
+    /// H.264 の目標ビットレート (ビット毎秒)
+    pub video_target_bitrate_bps: u32,
 }
 
 include!(concat!(env!("OUT_DIR"), "/config.rs"));
