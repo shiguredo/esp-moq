@@ -19,7 +19,9 @@ mod connection;
 
 // 実装の型は `transport` の公開 enum のフィールドとして外部へ現れるため、
 // 型の到達可能性を保つ必要がある。
-pub use connection::{Connected, Connection, RecvStream, SendStream, StreamAcceptor};
+pub use connection::{
+    Connected, Connection, PathMetrics, RecvStream, SendStream, StreamAcceptor, TransportMetrics,
+};
 pub(crate) use connection::{close_application, connect_with_tls};
 
 /// peer から受信した STOP_SENDING の観測結果

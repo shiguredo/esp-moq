@@ -11,6 +11,7 @@ use shiguredo_moqt::{
 };
 
 use crate::error::Result;
+use crate::quic::TransportMetrics;
 use crate::transport::StreamHandle;
 
 use super::data_plane::DataPlaneHandle;
@@ -41,6 +42,14 @@ impl MoqtClient {
     /// ストリーム開設用ハンドルのクローン
     pub fn handle(&self) -> StreamHandle {
         self.handle.clone()
+    }
+
+    /// QUIC 接続の現在の性能指標を返す
+    ///
+    /// BBR 系の輻輳制御の帯域推定、パスごとの RTT / cwnd / pacing、接続全体の
+    /// 損失と DATAGRAM 破棄を返す。アプリのビットレート制御や音声品質の監視に使う。
+    pub async fn transport_metrics(&self) -> TransportMetrics {
+        self.handle.transport_metrics().await
     }
 
     /// 終端済み subscription の cleanup 状態を返す

@@ -79,6 +79,62 @@ impl Connected {
     }
 }
 
+/// QUIC 接続の現在の性能指標
+///
+/// tobi-quic の帯域推定・パス情報・接続統計のうち、アプリのビットレート制御と
+/// 音声の品質監視に必要な値をまとめたスナップショットである。
+#[derive(Debug, Clone, Default)]
+pub struct TransportMetrics {
+    /// 利用可能なパスの帯域推定の合計 (bytes/sec)
+    ///
+    /// BBR などの帯域推定を持つ輻輳制御のときだけ値が入る。推定を持たない
+    /// 輻輳制御や、利用可能なパスが無いときは `None`。
+    pub bandwidth_estimate_bytes_per_sec: Option<u64>,
+    /// 利用可能なパスの性能指標
+    pub paths: Vec<PathMetrics>,
+    /// 接続全体の送信パケット数
+    pub sent_packets: u64,
+    /// 接続全体の送信バイト数
+    pub sent_bytes: u64,
+    /// 接続全体の受信パケット数
+    pub received_packets: u64,
+    /// 接続全体の受信バイト数
+    pub received_bytes: u64,
+    /// 接続全体の損失パケット数
+    pub lost_packets: u64,
+    /// 接続全体の再送パケット数
+    pub retransmitted_packets: u64,
+    /// 送信キューの飽和で破棄した DATAGRAM 数
+    pub datagram_send_dropped: u64,
+    /// 現在の DATAGRAM 送信キュー長
+    pub datagram_send_queue_len: usize,
+    /// 受信キューの飽和で破棄した DATAGRAM 数
+    pub datagram_recv_dropped: u64,
+}
+
+/// 利用可能な 1 パスの性能指標
+#[derive(Debug, Clone, Default)]
+pub struct PathMetrics {
+    /// このパスの帯域推定 (bytes/sec)
+    pub bandwidth_estimate_bytes_per_sec: Option<u64>,
+    /// pacing rate (bytes/sec)
+    pub pacing_rate_bytes_per_sec: Option<u64>,
+    /// 輻輳ウィンドウ (bytes)
+    pub congestion_window: u64,
+    /// 未 ACK の in-flight バイト数
+    pub bytes_in_flight: u64,
+    /// 平滑化 RTT (マイクロ秒)
+    pub smoothed_rtt_us: u64,
+    /// 最小 RTT (マイクロ秒)
+    pub min_rtt_us: u64,
+    /// 最新 RTT (マイクロ秒)
+    pub latest_rtt_us: u64,
+    /// このパスの損失パケット数
+    pub lost_packets: u64,
+    /// このパスの再送パケット数
+    pub retransmitted_packets: u64,
+}
+
 /// ストリームを開く側の接続ハンドル
 #[derive(Debug, Clone)]
 pub struct Connection {
@@ -164,6 +220,55 @@ impl Connection {
             tobi_quic::ConnectionError::Closed => CloseReason::Normal,
             other => CloseReason::Other(other.to_string()),
         })
+    }
+
+    /// 接続の現在の性能指標を返す
+    ///
+    /// BBR 系の輻輳制御が推定した帯域、利用可能なパスの RTT / cwnd / pacing、
+    /// 接続全体の損失と DATAGRAM 破棄をスナップショットで返す。アプリの
+    /// ビットレート制御や音声の品質監視に使う。
+    pub(crate) async fn transport_metrics(&self) -> TransportMetrics {
+        let stats = self.inner.stats().await;
+        let mut bandwidth_estimate_bytes_per_sec = None;
+        let mut paths = Vec::new();
+        for path in self
+            .inner
+            .paths()
+            .await
+            .into_iter()
+            .filter(|path| path.is_usable)
+        {
+            if let Some(estimate) = path.bandwidth_estimate {
+                let total = bandwidth_estimate_bytes_per_sec
+                    .unwrap_or(0u64)
+                    .saturating_add(estimate);
+                bandwidth_estimate_bytes_per_sec = Some(total);
+            }
+            paths.push(PathMetrics {
+                bandwidth_estimate_bytes_per_sec: path.bandwidth_estimate,
+                pacing_rate_bytes_per_sec: path.pacing_rate,
+                congestion_window: path.congestion_window,
+                bytes_in_flight: path.bytes_in_flight,
+                smoothed_rtt_us: path.smoothed_rtt.as_micros() as u64,
+                min_rtt_us: path.min_rtt.as_micros() as u64,
+                latest_rtt_us: path.latest_rtt.as_micros() as u64,
+                lost_packets: path.stats.lost_packets,
+                retransmitted_packets: path.stats.retransmitted_packets,
+            });
+        }
+        TransportMetrics {
+            bandwidth_estimate_bytes_per_sec,
+            paths,
+            sent_packets: stats.sent_packets,
+            sent_bytes: stats.sent_bytes,
+            received_packets: stats.received_packets,
+            received_bytes: stats.received_bytes,
+            lost_packets: stats.lost_packets,
+            retransmitted_packets: stats.retransmitted_packets,
+            datagram_send_dropped: stats.datagram_send_dropped,
+            datagram_send_queue_len: stats.datagram_send_queue_len,
+            datagram_recv_dropped: stats.datagram_recv_dropped,
+        }
     }
 }
 

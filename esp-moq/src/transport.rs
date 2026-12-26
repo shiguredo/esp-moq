@@ -239,6 +239,16 @@ impl StreamHandle {
         }
     }
 
+    /// 接続の現在の性能指標を返す
+    ///
+    /// BBR 系の輻輳制御の帯域推定、パスごとの RTT / cwnd / pacing、接続全体の
+    /// 損失と DATAGRAM 破棄を返す。アプリのビットレート制御や音声品質の監視に使う。
+    pub async fn transport_metrics(&self) -> crate::quic::TransportMetrics {
+        match self {
+            StreamHandle::Quic(handle) => handle.transport_metrics().await,
+        }
+    }
+
     /// peer が transport 層でセッションを終了したときの終了コードと理由を返す
     ///
     /// native QUIC は `CONNECTION_CLOSE` の application error code だけを返し、理由は
