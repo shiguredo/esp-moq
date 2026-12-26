@@ -7,7 +7,7 @@
 use core::ffi::c_void;
 use std::sync::Mutex;
 
-use esp_driver_ppa::scaler::{Scaler, ScalerConfig};
+use esp_driver_ppa::scaler::{CropRect, Scaler, ScalerConfig};
 use esp_h264::encoder::{Encoder, EncoderConfig, FrameType};
 use esp_idf_svc::sys;
 
@@ -23,6 +23,10 @@ pub const HEIGHT: u16 = 720;
 pub const SCALED_WIDTH: u16 = 640;
 /// PPA で縮小するときの高さ
 pub const SCALED_HEIGHT: u16 = 360;
+/// PPA で切り出す入力映像の幅。1280x720 の中央 1024x576 を使う
+const PPA_CROP_WIDTH: u16 = 1024;
+/// PPA で切り出す入力映像の高さ
+const PPA_CROP_HEIGHT: u16 = 576;
 
 // プレビューの変換と描画が CPU と PSRAM 帯域を消費するため、2 フレームに 1 回
 // (10 fps) に間引く。1 フレームごと (20 fps) だと配信が 15 fps を切る。
@@ -210,6 +214,14 @@ pub fn init_with_config(config: &VideoConfig) -> Result<(), String> {
             input_height: HEIGHT,
             output_width: config.width,
             output_height: config.height,
+            // PPA の処理時間は入力ブロックの画素数に比例する。1280x720 全体を渡さず、
+            // 中央 1024x576 を切り出して 0.625 倍で 640x360 に縮小する。
+            crop: Some(CropRect {
+                x: (WIDTH - PPA_CROP_WIDTH) / 2,
+                y: (HEIGHT - PPA_CROP_HEIGHT) / 2,
+                width: PPA_CROP_WIDTH,
+                height: PPA_CROP_HEIGHT,
+            }),
         };
         match Scaler::new(scaler_config) {
             Ok(scaler) => pipeline.scaler = Some(scaler),
