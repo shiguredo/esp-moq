@@ -26,6 +26,8 @@ pub struct SubgroupWriter {
     has_properties: bool,
     /// Object ID とヘッダ送信状態の追跡
     state: SubgroupWriteState,
+    /// SUBGROUP_OBJECT のヘッダーとペイロードを組み立てる再利用バッファー
+    scratch: Vec<u8>,
 }
 
 impl SubgroupWriter {
@@ -58,6 +60,7 @@ impl SubgroupWriter {
             publisher_priority,
             has_properties,
             state: SubgroupWriteState::new(group_id, 0, start_location),
+            scratch: Vec::new(),
         };
         // SUBGROUP_HEADER のワイヤ送信は最初の Object のフィルタ通過後に遅延する。
         // Session には先にストリームを登録するため、first_object は仮に false で伝える。
@@ -128,13 +131,23 @@ impl SubgroupWriter {
             payload_length: payload.len() as u64,
             status: None,
         };
-        let mut buf = Vec::new();
+        let extra = 32usize
+            .saturating_add(properties_data.as_ref().map_or(0, Vec::len))
+            .saturating_add(payload.len());
+        self.scratch.clear();
+        if self.scratch.capacity() < extra {
+            self.scratch.reserve(extra);
+        }
         object
-            .encode(self.has_properties, properties_data.as_deref(), &mut buf)
+            .encode(
+                self.has_properties,
+                properties_data.as_deref(),
+                &mut self.scratch,
+            )
             .map_err(|error| format!("failed to encode SUBGROUP_OBJECT: {error}"))?;
-        buf.extend_from_slice(payload);
+        self.scratch.extend_from_slice(payload);
         self.stream
-            .send(buf)
+            .send(&self.scratch)
             .await
             .map_err(|error| format!("failed to send SUBGROUP_OBJECT: {error}"))?;
         Ok(outcome)
