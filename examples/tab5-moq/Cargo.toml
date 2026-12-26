@@ -90,6 +90,10 @@ embuild = "0.33"
 # cfg.toml の設定をビルド時に読む
 shiguredo_toml = "2026.3"
 
+# 独立したパッケージとして扱う。リポジトリの worktree 内からもビルドできるよう、
+# ルートの exclude だけに依存せず、ここでワークスペースの境界を明示する。
+[workspace]
+
 [profile.dev]
 opt-level = "z"
 debug = true
