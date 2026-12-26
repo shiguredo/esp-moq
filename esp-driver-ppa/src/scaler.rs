@@ -16,6 +16,24 @@ pub struct ScalerConfig {
     pub output_width: u16,
     /// 出力映像の高さ (ピクセル)。偶数であること
     pub output_height: u16,
+    /// 入力映像から切り出す領域。`None` のときは入力全体を使う
+    pub crop: Option<CropRect>,
+}
+
+/// PPA へ渡す入力映像の crop 領域
+///
+/// 座標は入力映像の左上を原点とする。YUV420 の制約により、`x`、`y`、`width`、`height` は
+/// すべて偶数でなければならない。`x + width` と `y + height` は入力サイズを超えてはならない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CropRect {
+    /// 切り出しの左端 (ピクセル)
+    pub x: u16,
+    /// 切り出しの上端 (ピクセル)
+    pub y: u16,
+    /// 切り出しの幅 (ピクセル)
+    pub width: u16,
+    /// 切り出しの高さ (ピクセル)
+    pub height: u16,
 }
 
 /// PPA の操作で発生したエラー
@@ -46,6 +64,8 @@ pub enum Error {
         /// 渡されたバイト数
         actual: usize,
     },
+    /// crop 領域が入力映像の範囲外、または YUV420 の偶数条件を満たさない
+    InvalidCrop,
 }
 
 impl core::fmt::Display for Error {
@@ -66,6 +86,7 @@ impl core::fmt::Display for Error {
                     "invalid PPA output length: {actual} (expected {expected})"
                 )
             }
+            Error::InvalidCrop => write!(f, "invalid PPA crop rectangle for YUV420"),
         }
     }
 }
@@ -102,6 +123,19 @@ impl Scaler {
         {
             return Err(Error::InvalidDimensions);
         }
+        if let Some(crop) = config.crop {
+            if crop.x % 2 != 0
+                || crop.y % 2 != 0
+                || crop.width == 0
+                || crop.height == 0
+                || crop.width % 2 != 0
+                || crop.height % 2 != 0
+                || u32::from(crop.x) + u32::from(crop.width) > u32::from(config.input_width)
+                || u32::from(crop.y) + u32::from(crop.height) > u32::from(config.input_height)
+            {
+                return Err(Error::InvalidCrop);
+            }
+        }
 
         let client_config = ppa::ppa_client_config_t {
             oper_type: ppa::ppa_operation_t_PPA_OPERATION_SRM,
@@ -130,13 +164,26 @@ impl Scaler {
             return Err(Error::AllocationFailed);
         }
 
-        log::info!(
-            "PPA scaler ready: {}x{} -> {}x{}",
-            config.input_width,
-            config.input_height,
-            config.output_width,
-            config.output_height
-        );
+        match config.crop {
+            Some(crop) => log::info!(
+                "PPA scaler ready: {}x{} crop {}x{} at ({}, {}) -> {}x{}",
+                config.input_width,
+                config.input_height,
+                crop.width,
+                crop.height,
+                crop.x,
+                crop.y,
+                config.output_width,
+                config.output_height
+            ),
+            None => log::info!(
+                "PPA scaler ready: {}x{} -> {}x{}",
+                config.input_width,
+                config.input_height,
+                config.output_width,
+                config.output_height
+            ),
+        }
         Ok(Self {
             handle,
             config,
@@ -185,13 +232,31 @@ impl Scaler {
             });
         }
 
+        let (block_width, block_height, block_offset_x, block_offset_y) =
+            if let Some(crop) = self.config.crop {
+                (
+                    u32::from(crop.width),
+                    u32::from(crop.height),
+                    u32::from(crop.x),
+                    u32::from(crop.y),
+                )
+            } else {
+                (
+                    u32::from(self.config.input_width),
+                    u32::from(self.config.input_height),
+                    0,
+                    0,
+                )
+            };
         let mut srm = ppa::ppa_srm_oper_config_t {
             in_: ppa::ppa_in_pic_blk_config_t {
                 buffer: input.as_ptr() as *const c_void,
                 pic_w: u32::from(self.config.input_width),
                 pic_h: u32::from(self.config.input_height),
-                block_w: u32::from(self.config.input_width),
-                block_h: u32::from(self.config.input_height),
+                block_w: block_width,
+                block_h: block_height,
+                block_offset_x,
+                block_offset_y,
                 yuv_range: ppa::ppa_color_range_t_PPA_COLOR_RANGE_LIMIT,
                 yuv_std: ppa::ppa_color_conv_std_rgb_yuv_t_PPA_COLOR_CONV_STD_RGB_YUV_BT601,
                 ..Default::default()
@@ -206,8 +271,8 @@ impl Scaler {
                 ..Default::default()
             },
             rotation_angle: ppa::ppa_srm_rotation_angle_t_PPA_SRM_ROTATION_ANGLE_0,
-            scale_x: f32::from(self.config.output_width) / f32::from(self.config.input_width),
-            scale_y: f32::from(self.config.output_height) / f32::from(self.config.input_height),
+            scale_x: f32::from(self.config.output_width) / block_width as f32,
+            scale_y: f32::from(self.config.output_height) / block_height as f32,
             mode: ppa::ppa_trans_mode_t_PPA_TRANS_MODE_BLOCKING,
             ..Default::default()
         };
