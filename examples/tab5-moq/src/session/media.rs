@@ -80,6 +80,7 @@ pub(super) async fn run(
 
     let mut encoded_frames = 0u64;
     let mut congested_windows = 0u32;
+    let mut stable_windows = 0u32;
     let mut sent_bytes = 0u64;
     let mut encode_wall_total_us = 0u128;
     let mut send_total_us = 0u128;
@@ -201,22 +202,37 @@ pub(super) async fn run(
                         period_max_us,
                         queue_total_us / window,
                     );
+                    let current_target = desired_video_bitrate.load(Ordering::Acquire);
                     if send_avg_us > CONGESTION_SEND_US {
-                        congested_windows += 1;
+                        congested_windows = congested_windows.saturating_add(1);
+                        stable_windows = 0;
+                    } else if current_target < VIDEO_BITRATE && send_avg_us <= RECOVERY_SEND_US {
+                        congested_windows = 0;
+                        stable_windows = stable_windows.saturating_add(1);
                     } else {
                         congested_windows = 0;
+                        stable_windows = 0;
                     }
-                    if congested_windows >= CONGESTION_WINDOWS
-                        && desired_video_bitrate.load(Ordering::Acquire)
-                            > FALLBACK_VIDEO_BITRATE
-                    {
+                    if congested_windows >= CONGESTION_WINDOWS && current_target > FALLBACK_VIDEO_BITRATE {
                         desired_video_bitrate
                             .store(FALLBACK_VIDEO_BITRATE, Ordering::Release);
                         congested_windows = 0;
+                        stable_windows = 0;
                         log::info!(
                             "video send is congested: reducing H.264 target bitrate from {} to {} bps",
-                            VIDEO_BITRATE,
+                            current_target,
                             FALLBACK_VIDEO_BITRATE
+                        );
+                    } else if stable_windows >= RECOVERY_STABLE_WINDOWS
+                        && current_target < VIDEO_BITRATE
+                    {
+                        desired_video_bitrate.store(VIDEO_BITRATE, Ordering::Release);
+                        congested_windows = 0;
+                        stable_windows = 0;
+                        log::info!(
+                            "video send is stable: raising H.264 target bitrate from {} to {} bps",
+                            current_target,
+                            VIDEO_BITRATE
                         );
                     }
                     let target_kbps = desired_video_bitrate.load(Ordering::Acquire) / 1000;

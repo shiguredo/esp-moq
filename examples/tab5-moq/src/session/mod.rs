@@ -60,9 +60,16 @@ pub const VIDEO_BITRATE: u32 = 2_000_000;
 /// 送信キューが詰まったときに落とす H.264 のビットレート
 pub const FALLBACK_VIDEO_BITRATE: u32 = 900_000;
 /// 1 秒窓の平均送信時間がこの値を超えたら送信キューが詰まっているとみなす
-pub const CONGESTION_SEND_US: u128 = 25_000;
+///
+/// 実機の 2 Mbps 設定では平常値が 22〜24 ms 程度で、従来の 25 ms は平常値に近すぎた。
+/// 単発の揺らぎで 900 kbps へ落ちないよう、連続窓と復帰条件と合わせて余裕を取る。
+pub const CONGESTION_SEND_US: u128 = 60_000;
 /// 混雑した窓がこの回数続いたらフォールバックする
-const CONGESTION_WINDOWS: u32 = 1;
+const CONGESTION_WINDOWS: u32 = 3;
+/// フォールバック後、送信待ちがこの値以下の窓が続いたら復帰を検討する
+const RECOVERY_SEND_US: u128 = 30_000;
+/// フォールバック後、送信待ちが `RECOVERY_SEND_US` 以下の窓がこの回数続いたら 2 Mbps に戻す
+const RECOVERY_STABLE_WINDOWS: u32 = 20;
 /// H.264 の IDR 間隔 (フレーム数)。20 fps で 10 秒
 pub const VIDEO_GOP: u8 = 200;
 /// H.264 の出力幅 (カメラは 1280x720 で取得し、PPA で縮小する)
