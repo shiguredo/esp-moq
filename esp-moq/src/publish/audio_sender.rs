@@ -170,6 +170,12 @@ pub async fn run_audio_sender(
         let mut sent_payload_bytes = 0u64;
         let mut passed = false;
         let mut passed_peer_request_ids = Vec::new();
+        // 購読が終了した peer の Request ID を残し続けると、長期の配信で集合が単調に
+        // 増える。現在の送信先に居ない ID をこのフレームで取り除く。
+        if peer_config_sent.len() != job.peers.len() {
+            peer_config_sent
+                .retain(|request_id| job.peers.iter().any(|peer| peer.request_id == *request_id));
+        }
         // プロパティは送信先によらず同じである。Audio Config を載せる版と載せない版を
         // 必要なだけ 1 回ずつ先にエンコードし、送信先ごとの再エンコードを避ける。
         let peer_needs_config = job

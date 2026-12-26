@@ -143,7 +143,8 @@ impl PublishState {
         let send_started = Instant::now();
         let handle = self.client.handle();
         let data_plane = self.client.data_plane();
-        let opus_head = self.audio_opus_head.clone();
+        // OpusHead は送信先の初回 Object に載せるだけで書き換えないため、clone せず借用する
+        let opus_head = &self.audio_opus_head;
         let mut sent_payload_bytes = 0u64;
 
         let properties = LocProperties::audio_object(
