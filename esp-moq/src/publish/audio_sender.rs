@@ -1,8 +1,18 @@
 //! relay 向け音声 Object の datagram / subgroup 送信と、専用の送信タスク
 
 use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::Instant;
 
-use super::*;
+use shiguredo_moqt::loc::LocProperties;
+use shiguredo_moqt::stream::datagram::ObjectDatagram;
+
+use crate::moqt_client::{DataPlaneHandle, MoqtClient, ObjectFilterOutcome};
+use crate::transport::StreamHandle;
+use crate::writer::SubgroupWriter;
+
+use super::audio::{AudioSendJob, AudioSendPeer, AudioSendResult, make_audio_send_job};
+use super::{AUDIO_DATAGRAM_MAX_SIZE, AUDIO_TRACK_ALIAS, AudioFrame, PUBLISHER_PRIORITY};
 
 /// 音声 Object を OBJECT_DATAGRAM として 1 つ送る
 ///
@@ -19,18 +29,41 @@ pub async fn send_audio_datagram(
     properties: &LocProperties,
     payload: &[u8],
 ) -> Result<ObjectFilterOutcome, String> {
-    let properties_data = Some(
-        properties
-            .encode()
-            .map_err(|error| format!("failed to encode audio LOC properties: {error}"))?,
-    );
+    let properties_data = properties
+        .encode()
+        .map_err(|error| format!("failed to encode audio LOC properties: {error}"))?;
+    send_audio_datagram_encoded(
+        handle,
+        data_plane,
+        request_id,
+        track_alias,
+        group_id,
+        &properties_data,
+        payload,
+    )
+    .await
+}
+
+/// 事前にエンコードしたプロパティで音声 Object を OBJECT_DATAGRAM として 1 つ送る
+///
+/// 同じフレームを relay と複数の購読者へ送るとき、プロパティは送信先によらず同じである。
+/// 呼び出し側が 1 回だけエンコードしたバイト列を渡し、送信先ごとの再エンコードを避ける。
+async fn send_audio_datagram_encoded(
+    handle: &StreamHandle,
+    data_plane: &DataPlaneHandle,
+    request_id: u64,
+    track_alias: u64,
+    group_id: u64,
+    properties_data: &[u8],
+    payload: &[u8],
+) -> Result<ObjectFilterOutcome, String> {
     let object_id = 0u64;
-    let datagram = ObjectDatagram {
+    let mut datagram = ObjectDatagram {
         track_alias,
         group_id,
         object_id,
         publisher_priority: Some(PUBLISHER_PRIORITY),
-        properties_data: properties_data.clone(),
+        properties_data: Some(properties_data.to_vec()),
         end_of_group: false,
         status: None,
     };
@@ -48,7 +81,7 @@ pub async fn send_audio_datagram(
             request_id,
             group_id,
             object_id,
-            properties_data,
+            datagram.properties_data.take(),
             None,
             false,
         )
@@ -60,7 +93,7 @@ pub async fn send_audio_datagram(
     buf.extend_from_slice(&header);
     buf.extend_from_slice(payload);
     handle
-        .send_datagram_nowait(&buf)
+        .send_datagram_nowait_owned(buf)
         .await
         .map_err(|error| format!("failed to send an audio datagram: {error}"))?;
     Ok(outcome)
@@ -110,6 +143,13 @@ pub async fn run_audio_dispatch(
     }
 }
 
+/// 音声 Object の LOC プロパティを 1 フレーム分エンコードする
+fn encode_audio_properties(timestamp_us: u64, opus_head: Option<&[u8]>) -> Result<Vec<u8>, String> {
+    LocProperties::audio_object(timestamp_us, None, opus_head)
+        .encode()
+        .map_err(|error| format!("failed to encode audio LOC properties: {error}"))
+}
+
 /// relay と購読者向けの音声 Object を送り続けるタスク
 ///
 /// PublishState の select ループから音声 datagram の送信を切り離す。QUIC の送信完了を
@@ -130,22 +170,44 @@ pub async fn run_audio_sender(
         let mut sent_payload_bytes = 0u64;
         let mut passed = false;
         let mut passed_peer_request_ids = Vec::new();
-        let properties = LocProperties::audio_object(
-            job.timestamp_us,
-            None,
-            if config_sent {
-                None
-            } else {
-                Some(opus_head.as_slice())
-            },
-        );
-        let outcome = send_audio_datagram(
+        // プロパティは送信先によらず同じである。Audio Config を載せる版と載せない版を
+        // 必要なだけ 1 回ずつ先にエンコードし、送信先ごとの再エンコードを避ける。
+        let peer_needs_config = job
+            .peers
+            .iter()
+            .any(|peer| !peer_config_sent.contains(&peer.request_id));
+        let config_properties = if !config_sent || peer_needs_config {
+            match encode_audio_properties(job.timestamp_us, Some(opus_head.as_slice())) {
+                Ok(properties) => Some(properties),
+                Err(error) => {
+                    let _ = results.send(Err(error));
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let properties = match encode_audio_properties(job.timestamp_us, None) {
+            Ok(properties) => properties,
+            Err(error) => {
+                let _ = results.send(Err(error));
+                return;
+            }
+        };
+        let relay_properties = if config_sent {
+            properties.as_slice()
+        } else {
+            config_properties
+                .as_deref()
+                .expect("config properties are created when Audio Config has not been sent")
+        };
+        let outcome = send_audio_datagram_encoded(
             &handle,
             &data_plane,
             request_id,
             AUDIO_TRACK_ALIAS,
             job.group_id,
-            &properties,
+            relay_properties,
             &job.payload,
         )
         .await;
@@ -163,22 +225,20 @@ pub async fn run_audio_sender(
             }
         }
         for peer in job.peers.iter() {
-            let properties = LocProperties::audio_object(
-                job.timestamp_us,
-                None,
-                if peer_config_sent.contains(&peer.request_id) {
-                    None
-                } else {
-                    Some(opus_head.as_slice())
-                },
-            );
-            match send_audio_datagram(
+            let peer_properties = if peer_config_sent.contains(&peer.request_id) {
+                properties.as_slice()
+            } else {
+                config_properties
+                    .as_deref()
+                    .expect("config properties are created for a peer without Audio Config")
+            };
+            match send_audio_datagram_encoded(
                 &handle,
                 &data_plane,
                 peer.request_id,
                 peer.alias,
                 job.group_id,
-                &properties,
+                peer_properties,
                 &job.payload,
             )
             .await

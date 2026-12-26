@@ -293,9 +293,20 @@ impl StreamHandle {
     /// 捨てて新しい payload を積む。音声は再送されないため、古いフレームを待って
     /// publisher タスクを詰まらせるより、新しいフレームを優先する。
     pub async fn send_datagram_nowait(&self, data: &[u8]) -> Result<(), TransportError> {
+        self.send_datagram_nowait_owned(data.to_vec()).await
+    }
+
+    /// 組み立て済みの datagram を、複製せずに待たずで送信する
+    ///
+    /// 音声送信のように送信直前に datagram のバイト列を組み立てる経路では、組み立てた
+    /// `Vec` をそのまま QUIC へ渡して余分な全量コピーを避ける。
+    pub(crate) async fn send_datagram_nowait_owned(
+        &self,
+        data: Vec<u8>,
+    ) -> Result<(), TransportError> {
         match self {
             StreamHandle::Quic(handle) => handle
-                .send_datagram_nowait(data.to_vec())
+                .send_datagram_nowait(data)
                 .await
                 .map_err(|e| TransportError::Quic(format!("datagram send error: {e}"))),
         }

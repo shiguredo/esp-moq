@@ -87,7 +87,6 @@ impl SubgroupWriter {
         payload: &[u8],
         properties: &LocProperties,
     ) -> Result<ObjectFilterOutcome, String> {
-        let object_id = self.state.current_object_id();
         let properties_data = if self.has_properties {
             Some(
                 properties
@@ -97,10 +96,36 @@ impl SubgroupWriter {
         } else {
             None
         };
+        self.write_object_encoded(payload, properties_data.as_deref())
+            .await
+    }
+
+    /// 事前にエンコードした LOC プロパティと payload を 1 つの Object として書く
+    ///
+    /// 同じ Object を複数の送信先へ書くとき、送信先ごとにプロパティを再エンコードしない
+    /// よう、呼び出し側が 1 回だけエンコードした結果を渡す。`has_properties` が false の
+    /// writer には `None` を渡す。
+    ///
+    /// # Errors
+    ///
+    /// プロパティの有無と writer の設定が一致しない場合、および Object のエンコードに失敗した
+    /// 場合はエラー文字列を返す。
+    pub async fn write_object_encoded(
+        &mut self,
+        payload: &[u8],
+        properties_data: Option<&[u8]>,
+    ) -> Result<ObjectFilterOutcome, String> {
+        if self.has_properties != properties_data.is_some() {
+            return Err(
+                "the subgroup writer properties setting and the encoded properties differ"
+                    .to_owned(),
+            );
+        }
+        let object_id = self.state.current_object_id();
 
         let outcome = self
             .data_plane
-            .send_subgroup_object(self.stream_id, object_id, properties_data.as_deref())
+            .send_subgroup_object(self.stream_id, object_id, properties_data)
             .map_err(|error| format!("failed to evaluate the subscription filter: {error}"))?;
         if outcome == ObjectFilterOutcome::Skip {
             self.state
@@ -128,9 +153,11 @@ impl SubgroupWriter {
             payload_length: payload.len() as u64,
             status: None,
         };
-        let mut buf = Vec::new();
+        // 連結後のサイズまで一度に確保し、ヘッダーと payload のコピー中に再確保しない
+        let mut buf =
+            Vec::with_capacity(payload.len() + properties_data.map_or(0, <[u8]>::len) + 32);
         object
-            .encode(self.has_properties, properties_data.as_deref(), &mut buf)
+            .encode(self.has_properties, properties_data, &mut buf)
             .map_err(|error| format!("failed to encode SUBGROUP_OBJECT: {error}"))?;
         buf.extend_from_slice(payload);
         self.stream

@@ -1,8 +1,21 @@
 //! publish 状態と、映像・カタログの送信
 
-use super::*;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32};
+use std::time::Instant;
 
 use futures_util::future::join_all;
+use shiguredo_moqt::loc::LocProperties;
+use shiguredo_moqt::message::common::TrackNamespace;
+
+use crate::moqt_client::{MoqtClient, ObjectFilterOutcome};
+use crate::writer::SubgroupWriter;
+
+use super::time::{next_group_id_at, unix_ms};
+use super::{
+    FIRST_PEER_TRACK_ALIAS, PUBLISHER_PRIORITY, PublishObserver, TrackKind, VIDEO_TRACK_ALIAS,
+    VideoFrame,
+};
 
 /// 受信 SUBSCRIBE で確立した映像の購読
 pub(super) struct VideoPeer {
@@ -230,18 +243,21 @@ impl PublishState {
         // ブラウザー向けだが、moq-sub の MP4 録画は最初のキーフレーム Object の
         // VIDEO_CONFIG から H.264 の sample entry を組み立てるため、キーフレームに載せる。
         let video_config = frame.is_keyframe.then_some(self.video_config.as_slice());
-        let properties =
-            LocProperties::video_object(timestamp_us, None, frame.is_keyframe, video_config);
+        // プロパティは送信先によらず同じなので、先に 1 回だけエンコードして全 writer で共有する
+        let properties_data =
+            LocProperties::video_object(timestamp_us, None, frame.is_keyframe, video_config)
+                .encode()
+                .map_err(|error| format!("failed to encode LOC properties: {error}"))?;
         // relay と各購読者へのストリーム書き込みは独立しているため、並行して待つ。
         // 1 本ずつ待つと、購読者がいる間はセッションループが映像送信待ちで長く止まり、
         // 音声フレームの受信が遅れる。
-        let mut writes = Vec::new();
+        let mut writes = Vec::with_capacity(1 + self.video_peers.len());
         if let Some(writer) = self.video_writer.as_mut() {
-            writes.push(writer.write_object(&frame.payload, &properties));
+            writes.push(writer.write_object_encoded(&frame.payload, Some(&properties_data)));
         }
         for peer in &mut self.video_peers {
             if let Some(writer) = peer.writer.as_mut() {
-                writes.push(writer.write_object(&frame.payload, &properties));
+                writes.push(writer.write_object_encoded(&frame.payload, Some(&properties_data)));
             }
         }
         for result in join_all(writes).await {

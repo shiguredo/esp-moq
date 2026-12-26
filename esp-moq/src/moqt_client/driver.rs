@@ -527,9 +527,9 @@ impl SessionDriver {
                     BidiMessage::RejectedRequestStreamClosed { request_id, end } => {
                         // 拒否した request stream の終端。Session へ通知して拒否した request の
                         // 記録を回収させ、example 側の台帳からも外す (通知しないと記録が
-                        // セッション生存中に残り続ける)。この回収は公開 API から観測できないため
-                        // `peer_harness` のテストでは固定できない (通知を削除しても
-                        // テストは通る)。回収の要否を判断するときはここを直接確認すること
+                        // セッション生存中に残り続ける)。この回収は公開 API からは観測できない
+                        // ため、既存の単体テストでは固定できない。回収の要否を判断するときは
+                        // ここを直接確認すること
                         if let Some(request_id) = request_id {
                             let _ = lock_session(&self.session)
                                 .recv_request_stream_closed(request_id, end);
