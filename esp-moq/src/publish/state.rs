@@ -232,20 +232,28 @@ impl PublishState {
         let video_config = frame.is_keyframe.then_some(self.video_config.as_slice());
         let properties =
             LocProperties::video_object(timestamp_us, None, frame.is_keyframe, video_config);
-        // relay と各購読者へのストリーム書き込みは独立しているため、並行して待つ。
-        // 1 本ずつ待つと、購読者がいる間はセッションループが映像送信待ちで長く止まり、
-        // 音声フレームの受信が遅れる。
-        let mut writes = Vec::new();
-        if let Some(writer) = self.video_writer.as_mut() {
-            writes.push(writer.write_object(&frame.payload, &properties));
-        }
-        for peer in &mut self.video_peers {
-            if let Some(writer) = peer.writer.as_mut() {
+        if self.video_peers.is_empty() {
+            // relay だけへの送信では並行化する相手がいない。Vec と join_all の
+            // 割り当てを作らず、そのまま 1 本のストリームへ書く。
+            if let Some(writer) = self.video_writer.as_mut() {
+                let _ = writer.write_object(&frame.payload, &properties).await?;
+            }
+        } else {
+            // relay と各購読者へのストリーム書き込みは独立しているため、並行して待つ。
+            // 1 本ずつ待つと、購読者がいる間はセッションループが映像送信待ちで長く止まり、
+            // 音声フレームの受信が遅れる。
+            let mut writes = Vec::with_capacity(1 + self.video_peers.len());
+            if let Some(writer) = self.video_writer.as_mut() {
                 writes.push(writer.write_object(&frame.payload, &properties));
             }
-        }
-        for result in join_all(writes).await {
-            let _ = result?;
+            for peer in &mut self.video_peers {
+                if let Some(writer) = peer.writer.as_mut() {
+                    writes.push(writer.write_object(&frame.payload, &properties));
+                }
+            }
+            for result in join_all(writes).await {
+                let _ = result?;
+            }
         }
         self.video_object_id += 1;
         tracing::debug!(
