@@ -18,9 +18,10 @@ const OPUS_CHANNELS: u8 = 1;
 const OPUS_BITRATE: u32 = 64000;
 /// Opus の complexity (0〜10)
 ///
-/// 音声ワーカーを高優先度にして 20 ms の周期に余裕ができたため、64 kbps の
-/// 音声品質を上げる。上げすぎると映像送信と競合するため、段階的に確認する。
-const OPUS_COMPLEXITY: u8 = 5;
+/// 音声ワーカーは Core 1 で 20 ms ごとに動くため、complexity を上げると
+/// 映像送信やセッション処理と競合して到着ジッターとレイテンシーが増える。
+/// レイテンシーを優先して 0 とする。
+const OPUS_COMPLEXITY: u8 = 0;
 /// 1 フレームの長さ (マイクロ秒)
 const OPUS_FRAME_DURATION_US: u64 = 20000;
 /// 音声ワーカーのスレッド優先度
