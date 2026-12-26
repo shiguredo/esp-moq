@@ -94,6 +94,11 @@ pub(super) async fn run(
     let mut queue_total_us = 0u128;
     let mut window_started = Instant::now();
     let mut window_bytes = 0u64;
+    // QUIC の累積統計は前回窓との差分も出す。最初の窓には接続確立分が含まれる。
+    let mut previous_lost_packets = 0u64;
+    let mut previous_retransmitted_packets = 0u64;
+    let mut previous_sent_packets = 0u64;
+    let mut previous_datagram_send_dropped = 0u64;
 
     let (result, stopped_by_ui) = loop {
         tokio::select! {
@@ -259,6 +264,55 @@ pub(super) async fn run(
                         fallback_kbps: FALLBACK_VIDEO_BITRATE / 1000,
                         fallback_send_us: CONGESTION_SEND_US as u32,
                     });
+                    // QUIC の帯域推定・パス状態・損失・DATAGRAM 破棄を 1 秒窓で記録する。
+                    // 累積値は前回窓との差分も出し、レートの変化を読み取れるようにする。
+                    let transport = publish_state.client.transport_metrics().await;
+                    let lost_delta = transport
+                        .lost_packets
+                        .saturating_sub(previous_lost_packets);
+                    let retransmitted_delta = transport
+                        .retransmitted_packets
+                        .saturating_sub(previous_retransmitted_packets);
+                    let sent_packets_delta = transport
+                        .sent_packets
+                        .saturating_sub(previous_sent_packets);
+                    let datagram_dropped_delta = transport
+                        .datagram_send_dropped
+                        .saturating_sub(previous_datagram_send_dropped);
+                    previous_lost_packets = transport.lost_packets;
+                    previous_retransmitted_packets = transport.retransmitted_packets;
+                    previous_sent_packets = transport.sent_packets;
+                    previous_datagram_send_dropped = transport.datagram_send_dropped;
+                    log::info!(
+                        "transport: bwe_bytes_per_sec={:?} paths={} sent_packets={} sent_packets_delta={} lost_packets={} lost_delta={} retransmitted_packets={} retransmitted_delta={} datagram_send_dropped={} datagram_send_dropped_delta={} datagram_send_queue_len={} datagram_recv_dropped={}",
+                        transport.bandwidth_estimate_bytes_per_sec,
+                        transport.paths.len(),
+                        transport.sent_packets,
+                        sent_packets_delta,
+                        transport.lost_packets,
+                        lost_delta,
+                        transport.retransmitted_packets,
+                        retransmitted_delta,
+                        transport.datagram_send_dropped,
+                        datagram_dropped_delta,
+                        transport.datagram_send_queue_len,
+                        transport.datagram_recv_dropped,
+                    );
+                    for (index, path) in transport.paths.iter().enumerate() {
+                        log::info!(
+                            "transport path: index={} bwe_bytes_per_sec={:?} pacing_bytes_per_sec={:?} cwnd={} inflight={} srtt_us={} min_rtt_us={} latest_rtt_us={} lost_packets={} retransmitted_packets={}",
+                            index,
+                            path.bandwidth_estimate_bytes_per_sec,
+                            path.pacing_rate_bytes_per_sec,
+                            path.congestion_window,
+                            path.bytes_in_flight,
+                            path.smoothed_rtt_us,
+                            path.min_rtt_us,
+                            path.latest_rtt_us,
+                            path.lost_packets,
+                            path.retransmitted_packets,
+                        );
+                    }
                     encode_wall_total_us = 0;
                     send_total_us = 0;
                     capture_wait_total_us = 0;
