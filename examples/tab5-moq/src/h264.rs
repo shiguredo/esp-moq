@@ -48,21 +48,28 @@ impl H264Converter {
         data: &[u8],
         frame_type: FrameType,
     ) -> Result<ConvertedFrame, String> {
-        let nals = split_annex_b_nals(data);
-        if nals.is_empty() {
+        let mut has_nal = false;
+        let mut contains_idr = false;
+        let mut new_sps = Vec::new();
+        let mut new_pps = Vec::new();
+        let mut payload = Vec::with_capacity(data.len());
+        for nal in annex_b_nals(data) {
+            has_nal = true;
+            let nal_type = nal[0] & 0x1f;
+            match nal_type {
+                5 => {
+                    contains_idr = true;
+                    append_nal(&mut payload, nal)?;
+                }
+                7 => new_sps.push(apply_bitstream_restriction(nal)?),
+                8 => new_pps.push(nal.to_vec()),
+                _ => append_nal(&mut payload, nal)?,
+            }
+        }
+        if !has_nal {
             return Err("H.264 frame contains no NAL unit".to_owned());
         }
 
-        let mut new_sps = Vec::new();
-        let mut new_pps = Vec::new();
-        for nal in &nals {
-            let nal_type = nal[0] & 0x1f;
-            match nal_type {
-                7 => new_sps.push(apply_bitstream_restriction(nal)?),
-                8 => new_pps.push(nal.to_vec()),
-                _ => {}
-            }
-        }
         let mut updated_config = false;
         if !new_sps.is_empty() {
             self.sps_list = new_sps;
@@ -86,19 +93,7 @@ impl H264Converter {
             return Err("H.264 frame has no SPS/PPS yet".to_owned());
         }
 
-        let is_keyframe = frame_type.is_keyframe() || nals.iter().any(|nal| (nal[0] & 0x1f) == 5);
-        let mut payload = Vec::new();
-        for nal in &nals {
-            let nal_type = nal[0] & 0x1f;
-            if nal_type == 7 || nal_type == 8 {
-                // avcC に格納済みの SPS/PPS はアクセスユニットに重複して載せない
-                continue;
-            }
-            let length =
-                u32::try_from(nal.len()).map_err(|_| "H.264 NAL unit is too large".to_owned())?;
-            payload.extend_from_slice(&length.to_be_bytes());
-            payload.extend_from_slice(nal);
-        }
+        let is_keyframe = frame_type.is_keyframe() || contains_idr;
         if payload.is_empty() {
             return Err("H.264 frame has no VCL NAL unit".to_owned());
         }
@@ -108,6 +103,14 @@ impl H264Converter {
             is_keyframe,
         })
     }
+}
+
+/// AVCC の長さ前置き付きで NAL ユニットをペイロードへ追加する
+fn append_nal(payload: &mut Vec<u8>, nal: &[u8]) -> Result<(), String> {
+    let length = u32::try_from(nal.len()).map_err(|_| "H.264 NAL unit is too large".to_owned())?;
+    payload.extend_from_slice(&length.to_be_bytes());
+    payload.extend_from_slice(nal);
+    Ok(())
 }
 
 /// SPS の VUI に bitstream_restriction を追加し、並べ替え待ちを 0 にする
@@ -326,34 +329,53 @@ impl<'a> BitReader<'a> {
     }
 }
 
-/// Annex B の開始コードで区切られた NAL ユニットを取り出す
-fn split_annex_b_nals(data: &[u8]) -> Vec<&[u8]> {
-    let mut nals = Vec::new();
-    let mut index = 0;
-    while index + 2 < data.len() {
-        if data[index] != 0 || data[index + 1] != 0 || data[index + 2] != 1 {
-            index += 1;
-            continue;
+/// Annex B の開始コードで区切られた NAL ユニットを順に返す
+///
+/// NAL のリストを別の `Vec` に集めず、入力スライスを直接走査する。
+struct AnnexBNals<'a> {
+    data: &'a [u8],
+    index: usize,
+}
+
+impl<'a> Iterator for AnnexBNals<'a> {
+    type Item = &'a [u8];
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while self.index + 2 < self.data.len() {
+            if self.data[self.index] != 0
+                || self.data[self.index + 1] != 0
+                || self.data[self.index + 2] != 1
+            {
+                self.index += 1;
+                continue;
+            }
+            let start = self.index + 3;
+            let mut end = start;
+            while end + 2 < self.data.len()
+                && !(self.data[end] == 0 && self.data[end + 1] == 0 && self.data[end + 2] == 1)
+            {
+                end += 1;
+            }
+            if end + 2 >= self.data.len() {
+                end = self.data.len();
+            }
+            // 4 バイトの開始コードの先頭の 0 を NAL の末尾に含めない
+            while end > start && self.data[end - 1] == 0 {
+                end -= 1;
+            }
+            self.index = end;
+            if end > start {
+                return Some(&self.data[start..end]);
+            }
         }
-        let start = index + 3;
-        let mut end = start;
-        while end + 2 < data.len() && !(data[end] == 0 && data[end + 1] == 0 && data[end + 2] == 1)
-        {
-            end += 1;
-        }
-        if end + 2 >= data.len() {
-            end = data.len();
-        }
-        // 4 バイトの開始コードの先頭の 0 を NAL の末尾に含めない
-        while end > start && data[end - 1] == 0 {
-            end -= 1;
-        }
-        if end > start {
-            nals.push(&data[start..end]);
-        }
-        index = end;
+        self.index = self.data.len();
+        None
     }
-    nals
+}
+
+/// Annex B の開始コードで区切られた NAL ユニットを返すイテレーターを作る
+fn annex_b_nals(data: &[u8]) -> AnnexBNals<'_> {
+    AnnexBNals { data, index: 0 }
 }
 
 /// SPS / PPS から AVCDecoderConfigurationRecord (avcC) を組み立てる
@@ -405,11 +427,11 @@ fn build_avc_config(sps_list: &[Vec<u8>], pps_list: &[Vec<u8>]) -> Result<Vec<u8
 #[cfg(test)]
 mod tests {
     #[test]
-    fn split_annex_b_nals_handles_three_and_four_byte_start_codes() {
+    fn annex_b_nals_handles_three_and_four_byte_start_codes() {
         let data = [
             0, 0, 0, 1, 0x67, 0x42, 0, 0, 1, 0x68, 0xce, 0, 0, 0, 1, 0x65,
         ];
-        let nals = super::split_annex_b_nals(&data);
+        let nals = super::annex_b_nals(&data).collect::<Vec<_>>();
         assert_eq!(nals.len(), 3);
         assert_eq!(nals[0], &[0x67, 0x42]);
         assert_eq!(nals[1], &[0x68, 0xce]);
