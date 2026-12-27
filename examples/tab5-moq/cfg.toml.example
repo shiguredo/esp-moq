@@ -12,3 +12,5 @@ moqt_uri = "moqt://example.com/#msf:tab5-moq-example--catalog"
 # 映像の目標ビットレート (ビット毎秒、省略時は 2000000)。
 # 正の整数で指定する。フォールバック時は 900000 と目標値の小さい方を使う。
 video_target_bitrate_bps = 2000000
+# 映像のフレームレート (fps、1〜30、省略時は 20)。
+video_fps = 20

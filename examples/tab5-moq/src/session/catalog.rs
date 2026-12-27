@@ -21,7 +21,7 @@ pub fn build_catalog(codec: &str, avc_config: &[u8]) -> Result<Vec<u8>, String> 
         audio_sample_rate: crate::audio::sample_rate(),
         audio_channels: crate::audio::channels(),
         audio_bitrate: crate::audio::bitrate(),
-        // 20 fps のフレーム間隔 (50 ms) の 5.5 倍を目標にする。
+        // 既定の 20 fps のフレーム間隔 (50 ms) の 5.5 倍を目標にする。
         // SPS VUI と 900 kbps フォールバックで 2 台同時 90 秒が安定している。
         target_latency_ms: 275,
         cat_tokens: &tokens,

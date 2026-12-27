@@ -1,4 +1,4 @@
-//! カメラワーカー (カメラ取得・PPA・H.264 エンコードを 20 fps で回す) と映像制御
+//! カメラワーカー (カメラ取得・PPA・H.264 エンコードを設定 fps で回す) と映像制御
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -45,11 +45,11 @@ pub(super) struct CameraFrame {
     pub(super) completed_at: Instant,
 }
 
-/// カメラ取得・PPA・H.264 エンコードを専用スレッドで 20 fps に回す
+/// カメラ取得・PPA・H.264 エンコードを専用スレッドで設定 fps に回す
 ///
 /// メインの Tokio タスクは制御メッセージと MOQT への送信だけを担当する。
 /// 送信がフロー制御で待たされている間に、次のフレームの取得とエンコードを
-/// ワーカーが進められるようにして、2 Mbps でも 20 fps を保つ。
+/// ワーカーが進められるようにして、目標ビットレートでも設定 fps を保つ。
 pub(super) fn spawn_camera_worker(
     mut converter: H264Converter,
     force_idr_requested: Arc<AtomicBool>,
@@ -63,7 +63,8 @@ pub(super) fn spawn_camera_worker(
         .name("moq-camera".to_owned())
         .stack_size(256 * 1024)
         .spawn(move || {
-            let interval = Duration::from_micros(1_000_000 / u64::from(VIDEO_FPS));
+            // 割り切れない fps でも周期の丸め誤差を小さくするため、ナノ秒で計算する。
+            let interval = Duration::from_nanos(1_000_000_000 / u64::from(VIDEO_FPS));
             let mut next_frame = Instant::now();
             let mut previous_frame_started: Option<Instant> = None;
             let mut applied_bitrate = VIDEO_BITRATE;
@@ -117,7 +118,7 @@ pub(super) fn spawn_camera_worker(
                     .unwrap_or(0);
                 previous_frame_started = Some(encode_started);
                 // スケジュールの締切より遅く開始した分。TIMESTAMP は実際の開始時刻では
-                // なく、20 fps の締切グリッドに置く。遅れは到着側の遅延として扱う。
+                // なく、設定 fps の締切グリッドに置く。遅れは到着側の遅延として扱う。
                 let deadline_late_us = encode_started
                     .saturating_duration_since(next_frame)
                     .as_micros() as u64;

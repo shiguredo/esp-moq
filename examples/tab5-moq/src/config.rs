@@ -17,6 +17,8 @@ pub struct Config {
     pub moqt_uri: &'static str,
     /// H.264 の目標ビットレート (ビット毎秒)
     pub video_target_bitrate_bps: u32,
+    /// H.264 のフレームレート (fps)
+    pub video_fps: u8,
 }
 
 include!(concat!(env!("OUT_DIR"), "/config.rs"));

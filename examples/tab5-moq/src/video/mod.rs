@@ -28,8 +28,8 @@ const PPA_CROP_WIDTH: u16 = 1024;
 /// PPA で切り出す入力映像の高さ
 const PPA_CROP_HEIGHT: u16 = 576;
 
-// プレビューの変換と描画が CPU と PSRAM 帯域を消費するため、2 フレームに 1 回
-// (10 fps) に間引く。1 フレームごと (20 fps) だと配信が 15 fps を切る。
+// プレビューの変換と描画が CPU と PSRAM 帯域を消費するため、2 フレームに 1 回に
+// 間引く。1 フレームごとにすると配信 fps を切るため、既定の 20 fps では 10 fps になる。
 const PREVIEW_INTERVAL_FRAMES: u32 = 2;
 
 /// 映像パイプラインの設定

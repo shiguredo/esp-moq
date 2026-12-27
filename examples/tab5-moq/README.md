@@ -50,6 +50,7 @@ wifi_ssid = "..."
 wifi_pass = "..."
 moqt_uri = "moqt://example.com/#msf:tab5-moq-example--catalog"
 video_target_bitrate_bps = 2000000
+video_fps = 20
 ```
 
 `moqt_uri` は必須で、`#msf:<namespace>--<track>` の `--` より前が Track Namespace です。
@@ -58,6 +59,10 @@ Track Namespace も必須で、既定値はありません。`--` の後ろは U
 
 `video_target_bitrate_bps` は映像の目標ビットレート (ビット毎秒) で、省略時は
 2000000 です。フォールバック時は 900000 と目標値の小さい方を使います。
+
+`video_fps` は映像のフレームレート (fps) で、省略時は 20 です。
+指定できる範囲は 1 から 30 で、現在のカメラ出力の最大値に合わせています。
+GOP は 200 フレーム固定なので、GOP の時間長は `video_fps` に応じて変わります。
 
 C4M の CAT を使う場合は、`moqt_uri` の末尾に `&cat=<base64>` を付けます。
 `cat` は画面の URI 表示では常に伏せ字になります。

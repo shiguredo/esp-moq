@@ -12,6 +12,12 @@ use std::path::Path;
 
 /// 映像の目標ビットレートの既定値 (ビット毎秒)
 const DEFAULT_VIDEO_TARGET_BITRATE_BPS: u32 = 2_000_000;
+/// 映像のフレームレートの既定値 (fps)
+const DEFAULT_VIDEO_FPS: u8 = 20;
+/// 映像のフレームレートの下限
+const MIN_VIDEO_FPS: u8 = 1;
+/// 映像のフレームレートの上限。現在のカメラ出力の最大値に合わせる
+const MAX_VIDEO_FPS: u8 = 30;
 
 /// `cfg.toml` の `[tab5-moq]` セクションから読んだアプリの設定
 struct AppConfig {
@@ -19,6 +25,7 @@ struct AppConfig {
     wifi_pass: String,
     moqt_uri: String,
     video_target_bitrate_bps: u32,
+    video_fps: u8,
 }
 
 /// `cfg.toml` の `[tab5-moq]` セクションからアプリの設定を読む
@@ -70,6 +77,29 @@ fn load_app_config(path: &Path) -> Result<AppConfig, String> {
             None => Ok(default),
         }
     };
+    let bounded_u8 = |key: &str, default: u8, min: u8, max: u8| -> Result<u8, String> {
+        match section.get(key) {
+            Some(value) => {
+                let integer = value
+                    .as_integer()
+                    .ok_or_else(|| format!("{key} in {} is not an integer", path.display()))?;
+                let value = u8::try_from(integer).map_err(|_| {
+                    format!(
+                        "{key} in {} must be between {min} and {max}",
+                        path.display()
+                    )
+                })?;
+                if !(min..=max).contains(&value) {
+                    return Err(format!(
+                        "{key} in {} must be between {min} and {max}",
+                        path.display()
+                    ));
+                }
+                Ok(value)
+            }
+            None => Ok(default),
+        }
+    };
     let moqt_uri = section
         .get("moqt_uri")
         .ok_or_else(|| format!("moqt_uri in {} is required", path.display()))?
@@ -92,6 +122,7 @@ fn load_app_config(path: &Path) -> Result<AppConfig, String> {
             "video_target_bitrate_bps",
             DEFAULT_VIDEO_TARGET_BITRATE_BPS,
         )?,
+        video_fps: bounded_u8("video_fps", DEFAULT_VIDEO_FPS, MIN_VIDEO_FPS, MAX_VIDEO_FPS)?,
     })
 }
 
@@ -126,8 +157,13 @@ fn main() {
          wifi_pass: {:?},\n    \
          moqt_uri: {:?},\n\
          video_target_bitrate_bps: {},\n\
+         video_fps: {},\n\
          }};\n",
-        config.wifi_ssid, config.wifi_pass, config.moqt_uri, config.video_target_bitrate_bps
+        config.wifi_ssid,
+        config.wifi_pass,
+        config.moqt_uri,
+        config.video_target_bitrate_bps,
+        config.video_fps
     );
     fs::write(&generated_path, generated).expect("failed to write the generated config");
 }

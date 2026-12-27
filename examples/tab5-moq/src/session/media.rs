@@ -28,7 +28,7 @@ pub(super) async fn run(
         return Ok(());
     }
     // 送信待ちに溜まるフレームが遅延にならないようキューを絞りつつ、
-    // 送信の一時的な詰まりで 20 fps の周期が崩れないよう 3 枠にする。
+    // 送信の一時的な詰まりで設定 fps の周期が崩れないよう 3 枠にする。
     let (frame_tx, mut frame_rx) = tokio::sync::mpsc::channel::<Result<CameraFrame, String>>(3);
     let desired_video_bitrate = publish_state.desired_video_bitrate.clone();
     // 再開直後でも待たずに新しい Group を始められるよう、最初のフレームを IDR にする。

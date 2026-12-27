@@ -53,8 +53,8 @@ const AUDIO_WORKER_CORE: i32 = 1;
 /// 映像送信の一時的な詰まりや制御メッセージ処理でセッションタスクが 60 ms 以上
 /// 止まっても音声を落とさない深さにする。
 const AUDIO_QUEUE_FRAMES: usize = 10;
-/// H.264 のフレームレート
-pub const VIDEO_FPS: u8 = 20;
+/// H.264 のフレームレート (fps、`cfg.toml` の `video_fps`)
+pub const VIDEO_FPS: u8 = crate::config::CONFIG.video_fps;
 /// H.264 の目標ビットレート (ビット毎秒、`cfg.toml` の `video_target_bitrate_bps`)
 pub const VIDEO_BITRATE: u32 = crate::config::CONFIG.video_target_bitrate_bps;
 /// フォールバック時のビットレート上限
@@ -78,7 +78,7 @@ const CONGESTION_WINDOWS: u32 = 3;
 const RECOVERY_SEND_US: u128 = 30_000;
 /// フォールバック後、送信待ちが `RECOVERY_SEND_US` 以下の窓がこの回数続いたら目標値に戻す
 const RECOVERY_STABLE_WINDOWS: u32 = 20;
-/// H.264 の IDR 間隔 (フレーム数)。20 fps で 10 秒
+/// H.264 の IDR 間隔 (フレーム数)。既定の 20 fps では 10 秒
 pub const VIDEO_GOP: u8 = 200;
 /// H.264 の出力幅 (カメラは 1280x720 で取得し、PPA で縮小する)
 pub const VIDEO_WIDTH: u32 = 640;
