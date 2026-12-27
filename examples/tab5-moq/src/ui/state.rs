@@ -46,6 +46,8 @@ pub struct WindowStats<'a> {
     pub video_target_kbps: u32,
     pub fallback_kbps: u32,
     pub fallback_send_us: u32,
+    pub fallback_queue_us: u32,
+    pub fallback_bwe_headroom_factor: u32,
 }
 
 /// 画面に表示する送信の統計スナップショット
@@ -75,6 +77,8 @@ pub(super) struct StatsSnapshot {
     pub(super) video_target_kbps: u32,
     pub(super) fallback_kbps: u32,
     pub(super) fallback_send_us: u32,
+    pub(super) fallback_queue_us: u32,
+    pub(super) fallback_bwe_headroom_factor: u32,
 }
 
 impl StatsSnapshot {
@@ -104,6 +108,8 @@ impl StatsSnapshot {
             video_target_kbps: 0,
             fallback_kbps: 0,
             fallback_send_us: 0,
+            fallback_queue_us: 0,
+            fallback_bwe_headroom_factor: 0,
         }
     }
 }
@@ -298,6 +304,8 @@ pub fn update_stats(stats: &WindowStats<'_>) {
         video_target_kbps: stats.video_target_kbps,
         fallback_kbps: stats.fallback_kbps,
         fallback_send_us: stats.fallback_send_us,
+        fallback_queue_us: stats.fallback_queue_us,
+        fallback_bwe_headroom_factor: stats.fallback_bwe_headroom_factor,
     };
     if !ui().initialized {
         return;

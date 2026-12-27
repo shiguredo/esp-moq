@@ -80,6 +80,7 @@ pub(super) async fn run(
 
     let mut encoded_frames = 0u64;
     let mut congested_windows = 0u32;
+    let mut deficit_windows = 0u32;
     let mut stable_windows = 0u32;
     let mut sent_bytes = 0u64;
     let mut encode_wall_total_us = 0u128;
@@ -193,6 +194,7 @@ pub(super) async fn run(
                 if encoded_frames % u64::from(VIDEO_FPS) == 0 {
                     let window = u128::from(VIDEO_FPS);
                     let send_avg_us = send_total_us / window;
+                    let queue_avg_us = queue_total_us / window;
                     let window_elapsed_us = window_started.elapsed().as_micros().max(1);
                     log::info!(
                         "video encoded: frames={encoded_frames} bytes={sent_bytes} encode_us={encode_us} encode_wall_us={} send_us={} capture_wait_us={} drain_us={} scale_us={} preview_us={} drained={} period_us={} period_max_us={} queue_us={}",
@@ -205,34 +207,72 @@ pub(super) async fn run(
                         drained_total / window,
                         period_total_us / window,
                         period_max_us,
-                        queue_total_us / window,
+                        queue_avg_us,
                     );
+                    let transport = publish_state.client.transport_metrics().await;
                     let current_target = desired_video_bitrate.load(Ordering::Acquire);
-                    if send_avg_us > CONGESTION_SEND_US {
+                    let target_bytes_per_sec = u64::from(VIDEO_BITRATE) / 8;
+                    let bwe_has_headroom = transport
+                        .bandwidth_estimate_bytes_per_sec
+                        .is_none_or(|bwe| {
+                            bwe >= target_bytes_per_sec
+                                .saturating_mul(BWE_HEADROOM_FACTOR)
+                        });
+                    let bwe_has_severe_deficit = transport
+                        .bandwidth_estimate_bytes_per_sec
+                        .is_some_and(|bwe| {
+                            bwe < target_bytes_per_sec
+                                .saturating_mul(BWE_DEFICIT_NUMERATOR)
+                                / BWE_DEFICIT_DENOMINATOR
+                        });
+                    let congested = send_avg_us > CONGESTION_SEND_US
+                        || queue_avg_us > CONGESTION_QUEUE_US
+                        || !bwe_has_headroom;
+                    if congested {
                         congested_windows = congested_windows.saturating_add(1);
+                        if bwe_has_severe_deficit {
+                            deficit_windows = deficit_windows.saturating_add(1);
+                        } else {
+                            deficit_windows = 0;
+                        }
                         stable_windows = 0;
-                    } else if current_target < VIDEO_BITRATE && send_avg_us <= RECOVERY_SEND_US {
+                    } else if current_target < VIDEO_BITRATE
+                        && send_avg_us <= RECOVERY_SEND_US
+                        && queue_avg_us <= RECOVERY_QUEUE_US
+                        && bwe_has_headroom
+                    {
                         congested_windows = 0;
+                        deficit_windows = 0;
                         stable_windows = stable_windows.saturating_add(1);
                     } else {
                         congested_windows = 0;
+                        deficit_windows = 0;
                         stable_windows = 0;
                     }
-                    if congested_windows >= CONGESTION_WINDOWS && current_target > FALLBACK_VIDEO_BITRATE {
+                    if (congested_windows >= CONGESTION_WINDOWS
+                        || deficit_windows >= BWE_DEFICIT_WINDOWS)
+                        && current_target > FALLBACK_VIDEO_BITRATE
+                    {
                         desired_video_bitrate
                             .store(FALLBACK_VIDEO_BITRATE, Ordering::Release);
                         congested_windows = 0;
+                        deficit_windows = 0;
                         stable_windows = 0;
                         log::info!(
-                            "video send is congested: reducing H.264 target bitrate from {} to {} bps",
+                            "video send is congested: reducing H.264 target bitrate from {} to {} bps (send_avg_us={} queue_avg_us={} bwe_bytes_per_sec={:?} required_bwe_bytes_per_sec={})",
                             current_target,
-                            FALLBACK_VIDEO_BITRATE
+                            FALLBACK_VIDEO_BITRATE,
+                            send_avg_us,
+                            queue_avg_us,
+                            transport.bandwidth_estimate_bytes_per_sec,
+                            target_bytes_per_sec.saturating_mul(BWE_HEADROOM_FACTOR),
                         );
                     } else if stable_windows >= RECOVERY_STABLE_WINDOWS
                         && current_target < VIDEO_BITRATE
                     {
                         desired_video_bitrate.store(VIDEO_BITRATE, Ordering::Release);
                         congested_windows = 0;
+                        deficit_windows = 0;
                         stable_windows = 0;
                         log::info!(
                             "video send is stable: raising H.264 target bitrate from {} to {} bps",
@@ -240,7 +280,8 @@ pub(super) async fn run(
                             VIDEO_BITRATE
                         );
                     }
-                    let target_kbps = desired_video_bitrate.load(Ordering::Acquire) / 1000;
+                    let target_bitrate = desired_video_bitrate.load(Ordering::Acquire);
+                    let target_kbps = target_bitrate / 1000;
                     crate::ui::update_stats(&crate::ui::WindowStats {
                         fps_x100: ((window * 100 * 1_000_000) / window_elapsed_us) as u32,
                         bitrate_kbps: ((u128::from(window_bytes) * 8 * 1000) / window_elapsed_us)
@@ -248,9 +289,9 @@ pub(super) async fn run(
                         encode_avg_us: (encode_wall_total_us / window) as u32,
                         send_avg_us: send_avg_us as u32,
                         capture_wait_avg_us: (capture_wait_total_us / window) as u32,
-                        queue_avg_us: (queue_total_us / window) as u32,
+                        queue_avg_us: queue_avg_us as u32,
                         target_kbps,
-                        fallback_active: target_kbps < VIDEO_BITRATE / 1000,
+                        fallback_active: target_bitrate < VIDEO_BITRATE,
                         frames_total: encoded_frames,
                         bytes_total: sent_bytes,
                         codec: &codec,
@@ -263,10 +304,11 @@ pub(super) async fn run(
                         video_target_kbps: VIDEO_BITRATE / 1000,
                         fallback_kbps: FALLBACK_VIDEO_BITRATE / 1000,
                         fallback_send_us: CONGESTION_SEND_US as u32,
+                        fallback_queue_us: CONGESTION_QUEUE_US as u32,
+                        fallback_bwe_headroom_factor: BWE_HEADROOM_FACTOR as u32,
                     });
                     // QUIC の帯域推定・パス状態・損失・DATAGRAM 破棄を 1 秒窓で記録する。
                     // 累積値は前回窓との差分も出し、レートの変化を読み取れるようにする。
-                    let transport = publish_state.client.transport_metrics().await;
                     let lost_delta = transport
                         .lost_packets
                         .saturating_sub(previous_lost_packets);

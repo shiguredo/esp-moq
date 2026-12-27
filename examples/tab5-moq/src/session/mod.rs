@@ -74,9 +74,27 @@ pub const FALLBACK_VIDEO_BITRATE: u32 = if VIDEO_BITRATE < FALLBACK_VIDEO_BITRAT
 pub const CONGESTION_SEND_US: u128 = 60_000;
 /// 混雑した窓がこの回数続いたらフォールバックする
 const CONGESTION_WINDOWS: u32 = 3;
+/// 1 秒窓の平均キュー待ちがこの値を超えたら到着遅延が増えているとみなす
+const CONGESTION_QUEUE_US: u128 = 15_000;
 /// フォールバック後、送信待ちがこの値以下の窓が続いたら復帰を検討する
 const RECOVERY_SEND_US: u128 = 30_000;
-/// フォールバック後、送信待ちが `RECOVERY_SEND_US` 以下の窓がこの回数続いたら目標値に戻す
+/// フォールバック後、キュー待ちがこの値以下の窓が続いたら復帰を検討する
+const RECOVERY_QUEUE_US: u128 = 10_000;
+/// QUIC 帯域推定に要求する目標ビットレートの倍数
+///
+/// 平常時から目標値の 2 倍の帯域を要求し、帯域が細ったら早めにフォールバックする。
+/// フォールバック後もこの余裕が戻るまで目標ビットレートへ戻さない。
+const BWE_HEADROOM_FACTOR: u64 = 2;
+/// 帯域が目標ビットレートのこの割合を下回る状態が続いたら早期フォールバックする
+///
+/// 起動直後の帯域推定は目標の 2 倍前後で揺れることがある。正常時は 1 窓で回復する
+/// ため、明確な帯域不足のときだけ通常の連続窓数より早く反応する。
+const BWE_DEFICIT_NUMERATOR: u64 = 9;
+/// 早期フォールバックの帯域不足の割合の分母 (9 / 5 = 1.8 倍)
+const BWE_DEFICIT_DENOMINATOR: u64 = 5;
+/// 帯域不足がこの回数続いたら早期フォールバックする
+const BWE_DEFICIT_WINDOWS: u32 = 2;
+/// フォールバック後、送信待ち・キュー待ちが低く、帯域に余裕がある窓がこの回数続いたら目標値に戻す
 const RECOVERY_STABLE_WINDOWS: u32 = 20;
 /// H.264 の IDR 間隔 (フレーム数)。既定の 20 fps では 10 秒
 pub const VIDEO_GOP: u8 = 200;

@@ -160,7 +160,7 @@ pub(super) fn update_h264_footer(stats: &StatsSnapshot) {
     };
     let gop_ms = stats.video_gop * 1000 / fps;
     let text = format!(
-        "H.264 {} | {}x{} | {} fps | GOP {} ({}.{} s) | QP {}-{} | TARGET {}.{:02} Mbps | FALLBACK {}.{:02} Mbps @ SEND > {} ms",
+        "H.264 {} | {}x{} | {} fps | GOP {} ({}.{} s) | QP {}-{} | TARGET {}.{:02} Mbps | FALLBACK {}.{:02} Mbps @ SEND > {} ms / QUEUE > {} ms / BWE < {}x TARGET",
         codec,
         stats.video_width,
         stats.video_height,
@@ -174,7 +174,9 @@ pub(super) fn update_h264_footer(stats: &StatsSnapshot) {
         (stats.video_target_kbps % 1000) / 10,
         stats.fallback_kbps / 1000,
         (stats.fallback_kbps % 1000) / 10,
-        stats.fallback_send_us / 1000
+        stats.fallback_send_us / 1000,
+        stats.fallback_queue_us / 1000,
+        stats.fallback_bwe_headroom_factor,
     );
     set_label_text(ui.h264_footer_label, &text);
 }
