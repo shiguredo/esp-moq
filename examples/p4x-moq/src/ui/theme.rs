@@ -17,10 +17,6 @@ pub(super) const PREVIEW_BUFFER_ALIGNMENT: usize = 128;
 pub(super) const PREVIEW_BUFFER_COUNT: usize = 3;
 pub(super) const PREVIEW_PERIOD_MS: u32 = 10;
 
-/// プレビューの YUV420 の幅
-pub const PREVIEW_WIDTH: u32 = 640;
-/// プレビューの YUV420 の高さ
-pub const PREVIEW_HEIGHT: u32 = 360;
 /// 画面に出す RGB565 の幅
 pub const PREVIEW_RGB_WIDTH: i32 = 320;
 /// 画面に出す RGB565 の高さ

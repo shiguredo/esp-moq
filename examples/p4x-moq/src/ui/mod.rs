@@ -8,7 +8,7 @@
 //! - [`screen`]: 画面レイアウトの構築
 //! - [`controls`]: ボタンの表示更新とタップ処理
 //! - [`stats`]: 統計カード・チャートの表示更新
-//! - [`preview`]: プレビューの YUV→RGB565 変換とバッファーの受け渡し
+//! - [`preview`]: プレビューの RGB565 バッファーの受け渡しと表示
 //!
 //! サブモジュールは `use super::*` でこのモジュールの再エクスポートを共有する。
 
@@ -51,10 +51,10 @@ pub fn init(moqt_uri: &str, namespace: &str) -> Result<(), String> {
         ui.init_started = true;
     }
 
-    // プレビュー用の RGB565 と YUV420 のバッファーをそれぞれ 3 枚 PSRAM に確保する。
+    // PPA の RGB565 出力をそのまま LVGL のキャンバスへ渡すため、RGB565 のバッファーを
+    // 3 枚 PSRAM に確保する。PPA の出力先は DMA とキャッシュの整合が取れる配置にする。
     let preview_buffer_bytes =
         PREVIEW_RGB_WIDTH as usize * PREVIEW_RGB_HEIGHT as usize * core::mem::size_of::<u16>();
-    let preview_yuv_bytes = (PREVIEW_WIDTH * PREVIEW_HEIGHT * 3 / 2) as usize;
     let mut preview_buffers_ready = true;
     {
         let mut preview = preview();
@@ -63,17 +63,10 @@ pub fn init(moqt_uri: &str, namespace: &str) -> Result<(), String> {
                 sys::heap_caps_aligned_alloc(
                     PREVIEW_BUFFER_ALIGNMENT,
                     preview_buffer_bytes,
-                    sys::MALLOC_CAP_SPIRAM | sys::MALLOC_CAP_8BIT,
-                )
-            } as *mut u16;
-            preview.yuv_buffers[index] = unsafe {
-                sys::heap_caps_aligned_alloc(
-                    PREVIEW_BUFFER_ALIGNMENT,
-                    preview_yuv_bytes,
-                    sys::MALLOC_CAP_SPIRAM | sys::MALLOC_CAP_8BIT,
+                    sys::MALLOC_CAP_SPIRAM | sys::MALLOC_CAP_8BIT | sys::MALLOC_CAP_DMA,
                 )
             } as *mut u8;
-            if preview.rgb_buffers[index].is_null() || preview.yuv_buffers[index].is_null() {
+            if preview.rgb_buffers[index].is_null() {
                 preview_buffers_ready = false;
                 break;
             }
@@ -83,9 +76,8 @@ pub fn init(moqt_uri: &str, namespace: &str) -> Result<(), String> {
         let internal_free = unsafe { sys::heap_caps_get_free_size(sys::MALLOC_CAP_INTERNAL) };
         let psram_free = unsafe { sys::heap_caps_get_free_size(sys::MALLOC_CAP_SPIRAM) };
         log::error!(
-            "preview buffer allocation failed ({} + {} bytes x {}, alignment {}): internal free={}, PSRAM free={}; continuing without preview",
+            "preview buffer allocation failed ({} bytes x {}, alignment {}): internal free={}, PSRAM free={}; continuing without preview",
             preview_buffer_bytes,
-            preview_yuv_bytes,
             PREVIEW_BUFFER_COUNT,
             PREVIEW_BUFFER_ALIGNMENT,
             internal_free,
@@ -95,8 +87,8 @@ pub fn init(moqt_uri: &str, namespace: &str) -> Result<(), String> {
     } else {
         let mut preview = preview();
         for index in 0..PREVIEW_BUFFER_COUNT {
-            preview.yuv_states[index] = SLOT_FREE;
-            preview.yuv_sequences[index] = 0;
+            preview.rgb_states[index] = SLOT_FREE;
+            preview.rgb_sequences[index] = 0;
         }
         preview.next_sequence = 0;
         preview.displayed_index = -1;
@@ -133,9 +125,11 @@ pub fn init(moqt_uri: &str, namespace: &str) -> Result<(), String> {
     display_config.flags.set_buff_spiram(0);
     display_config.flags.set_sw_rotate(0);
     display_config.lvgl_port_cfg.task_stack = LVGL_TASK_STACK_SIZE;
-    // LVGL の描画は CPU を使うため Core 1 に寄せ、カメラのワーカーと取り合わない
-    // ようにする。タイマー周期も 10 ms にしてタスクの起床回数を抑える。
-    display_config.lvgl_port_cfg.task_affinity = 1;
+    // セッションスレッド (優先度 5) とオーディオワーカー (優先度 7) が動く Core 1 は、
+    // プレビューの描画を追加すると CPU が足りなくなり、LVGL の更新が止まりやすい。
+    // LVGL はカメラワーカー (優先度 5) より低い優先度 4 で Core 0 に置き、
+    // カメラワーカーの待ち時間に描画する。タイマー周期は 10 ms にして起床回数を抑える。
+    display_config.lvgl_port_cfg.task_affinity = 0;
     display_config.lvgl_port_cfg.timer_period_ms = 10;
 
     let display = unsafe { bsp::bsp_display_start_with_config(&display_config) };

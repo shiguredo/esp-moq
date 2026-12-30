@@ -1,8 +1,9 @@
-//! P4X の映像パイプライン (カメラ / ダミー映像 → PPA スケール → H.264 → プレビュー)
+//! P4X の映像パイプライン (カメラ / ダミー映像 → PPA スケール → H.264、PPA で RGB565 プレビュー)
 //!
 //! カメラ入力は [`crate::camera`]、プレビューは [`crate::ui`] に任せ、
 //! H.264 エンコードは esp-h264 クレートのラッパーを使う。
-//! ここでは入力元の切り替え、PPA スケーリング、ダミー映像の生成、統計用の時間計測を扱う。
+//! ここでは入力元の切り替え、PPA スケーリング、PPA によるプレビュー用の RGB565 変換、
+//! ダミー映像の生成、統計用の時間計測を扱う。
 
 use core::ffi::c_void;
 use std::sync::Mutex;
@@ -28,8 +29,9 @@ const PPA_CROP_WIDTH: u16 = 1024;
 /// PPA で切り出す入力映像の高さ
 const PPA_CROP_HEIGHT: u16 = 576;
 
-// プレビューの変換と描画が CPU と PSRAM 帯域を消費するため、2 フレームに 1 回
-// (10 fps) に間引く。1 フレームごと (20 fps) だと配信が 15 fps を切る。
+// プレビューの描画が CPU と PSRAM 帯域を消費し、PPA の変換もカメラワーカーの
+// 周期に載るため、2 フレームに 1 回 (10 fps) に間引く。1 フレームごと (20 fps) だと
+// 配信が 15 fps を切る。
 const PREVIEW_INTERVAL_FRAMES: u32 = 2;
 
 /// 映像パイプラインの設定
@@ -70,7 +72,7 @@ pub struct VideoFrame {
     pub drain_us: u32,
     /// PPA スケーリングに要した時間 (マイクロ秒)
     pub scale_us: u32,
-    /// プレビュー用 YUV バッファーへのコピーに要した時間 (マイクロ秒)
+    /// プレビュー用の RGB565 変換に要した時間 (マイクロ秒)
     pub preview_us: u32,
     /// 捨てた古い V4L2 フレームの数
     pub drained_frames: u32,
@@ -80,8 +82,10 @@ pub struct VideoFrame {
 struct VideoPipeline {
     output_width: u16,
     output_height: u16,
-    /// PPA のクライアントとスケール出力バッファー (スケールなしのときは None)
+    /// H.264 用の PPA クライアントと YUV420 出力バッファー (スケールなしのときは None)
     scaler: Option<Scaler>,
+    /// プレビュー用の PPA クライアントと RGB565 出力バッファー (プレビュー無効のときは None)
+    preview_scaler: Option<Scaler>,
     /// プレビューの間引き用カウンター
     preview_frame_counter: u32,
     /// ダミー映像用バッファー (スケールなしのときだけ使う)
@@ -114,19 +118,39 @@ fn esp_err_name(error: sys::esp_err_t) -> String {
     }
 }
 
-/// エンコードが終わった YUV420 のスロットを、間引きに従って UI へ渡すか返す
-fn finish_preview_frame(pipeline: &mut VideoPipeline, slot: *mut u8, out_frame: &mut VideoFrame) {
+/// YUV420 のフレームを PPA でプレビュー用の RGB565 へ変換し、LVGL タスクへ渡す
+///
+/// 間引きの対象外のフレームでは何もせず 0 を返す。PPA の変換に要した時間をマイクロ秒で返す。
+/// プレビューの失敗は配信の失敗にしないため、ここでは警告だけを出す。
+fn render_preview_from_yuv(
+    preview_scaler: Option<&Scaler>,
+    preview_frame_counter: &mut u32,
+    yuv: *const u8,
+    yuv_len: usize,
+) -> u32 {
+    let should_render = *preview_frame_counter % PREVIEW_INTERVAL_FRAMES == 0;
+    *preview_frame_counter = preview_frame_counter.wrapping_add(1);
+    if !should_render {
+        return 0;
+    }
+    let Some(scaler) = preview_scaler else {
+        return 0;
+    };
+    let slot = ui::preview_rgb_acquire();
     if slot.is_null() {
-        return;
+        return 0;
     }
-    if pipeline.preview_frame_counter % PREVIEW_INTERVAL_FRAMES == 0 {
-        let start_us = unsafe { sys::esp_timer_get_time() };
-        ui::preview_yuv_commit(slot);
-        out_frame.preview_us = (unsafe { sys::esp_timer_get_time() } - start_us) as u32;
-    } else {
-        ui::preview_yuv_discard(slot);
+    let start_us = unsafe { sys::esp_timer_get_time() };
+    let input = unsafe { core::slice::from_raw_parts(yuv, yuv_len) };
+    let output = unsafe { core::slice::from_raw_parts_mut(slot, scaler.output_len()) };
+    match scaler.scale_into(input, output) {
+        Ok(()) => ui::preview_rgb_commit(slot),
+        Err(error) => {
+            ui::preview_rgb_discard(slot);
+            log::warn!("preview PPA scaling failed: {error}");
+        }
     }
-    pipeline.preview_frame_counter = pipeline.preview_frame_counter.wrapping_add(1);
+    (unsafe { sys::esp_timer_get_time() } - start_us) as u32
 }
 
 /// 指定した設定でカメラと H.264 ハードウェアエンコーダーを初期化してストリーミングを開始する
@@ -179,6 +203,7 @@ pub fn init_with_config(config: &VideoConfig) -> Result<(), String> {
         output_width: config.width,
         output_height: config.height,
         scaler: None,
+        preview_scaler: None,
         preview_frame_counter: 0,
         dummy_buffer: core::ptr::null_mut(),
         dummy_capacity: 0,
@@ -210,6 +235,40 @@ pub fn init_with_config(config: &VideoConfig) -> Result<(), String> {
                 drop(pipeline);
                 let _ = camera::deinit();
                 return Err(error.to_string());
+            }
+        }
+    }
+
+    // プレビューは H.264 用の出力とは別に、入力の YUV420 から RGB565 を直接作る。
+    // 1280x720 の H.264 出力では PPA のスケーラーを作らないが、プレビュー用の PPA は
+    // 必要になるため、出力解像度と関係なくプレビューが有効なら用意する。
+    if ui::preview_enabled() {
+        let preview_scaler_config = ScalerConfig {
+            input_width: config.width,
+            input_height: config.height,
+            output_width: ui::PREVIEW_RGB_WIDTH as u16,
+            output_height: ui::PREVIEW_RGB_HEIGHT as u16,
+            output_format: OutputFormat::Rgb565,
+            // 1280x720 のときは H.264 と同じく中央の 1024x576 を切り出して縮小する。
+            // 640x360 のときは入力全体が 16:9 なので crop しない。
+            crop: if no_scale {
+                Some(CropRect {
+                    x: (WIDTH - PPA_CROP_WIDTH) / 2,
+                    y: (HEIGHT - PPA_CROP_HEIGHT) / 2,
+                    width: PPA_CROP_WIDTH,
+                    height: PPA_CROP_HEIGHT,
+                })
+            } else {
+                None
+            },
+        };
+        match Scaler::new(preview_scaler_config) {
+            Ok(scaler) => pipeline.preview_scaler = Some(scaler),
+            Err(error) => {
+                log::warn!(
+                    "preview PPA initialization failed: {error}; continuing without preview"
+                );
+                ui::preview_mark_unavailable();
             }
         }
     }
@@ -256,29 +315,21 @@ pub fn encode_one() -> Result<VideoFrame, String> {
     let mut encoder_input = camera_frame.data;
     let mut encoder_input_length = camera_frame.length;
     let mut scale_us = 0u32;
-    let mut preview_slot: *mut u8 = core::ptr::null_mut();
     if let Some(scaler) = pipeline.scaler.as_mut() {
         let output_len = scaler.output_len();
-        let mut scale_dst = scaler.output_mut().as_mut_ptr();
-        let mut scale_capacity = output_len as u32;
-        preview_slot = ui::preview_yuv_acquire();
-        if !preview_slot.is_null() {
-            scale_dst = preview_slot;
-            scale_capacity = output_len as u32;
-        }
+        let dst_ptr = scaler.output_mut().as_mut_ptr();
         let scale_start_us = unsafe { sys::esp_timer_get_time() };
         let input =
             unsafe { core::slice::from_raw_parts(camera_frame.data, camera_frame.length as usize) };
-        let output = unsafe { core::slice::from_raw_parts_mut(scale_dst, scale_capacity as usize) };
+        let output = unsafe { core::slice::from_raw_parts_mut(dst_ptr, output_len) };
         let result = scaler.scale_into(input, output);
         scale_us = (unsafe { sys::esp_timer_get_time() } - scale_start_us) as u32;
         if let Err(error) = result {
-            ui::preview_yuv_discard(preview_slot);
             let _ = camera::release_frame();
             return Err(error.to_string());
         }
-        encoder_input = scale_dst;
-        encoder_input_length = scale_capacity;
+        encoder_input = dst_ptr;
+        encoder_input_length = output_len as u32;
     }
 
     let encoder_input_slice =
@@ -297,7 +348,6 @@ pub fn encode_one() -> Result<VideoFrame, String> {
         }
         Err(error) => {
             log::error!("H.264 encode failed: {error}");
-            ui::preview_yuv_discard(preview_slot);
             let _ = camera::release_frame();
             return Err(error.to_string());
         }
@@ -305,13 +355,17 @@ pub fn encode_one() -> Result<VideoFrame, String> {
     out_frame.capture_wait_us = camera_frame.capture_wait_us;
     out_frame.drain_us = camera_frame.drain_us;
     out_frame.scale_us = scale_us;
-    out_frame.preview_us = 0;
     out_frame.drained_frames = camera_frame.drained_frames;
 
-    // プレビューはエンコーダーへ入力を渡したあとに UI へスロットを渡す。変換と描画は
-    // LVGL タスクが行うので、エンコードや PPA スケールの周期を待たせない。
+    // プレビューはエンコーダーへ入力を渡したあとに、PPA で RGB565 へ変換して UI へ渡す。
+    // 描画は LVGL タスクが行うので、エンコードの周期を待たせない。
     // プレビューの失敗は配信の失敗にしない。
-    finish_preview_frame(pipeline, preview_slot, &mut out_frame);
+    out_frame.preview_us = render_preview_from_yuv(
+        pipeline.preview_scaler.as_ref(),
+        &mut pipeline.preview_frame_counter,
+        encoder_input,
+        encoder_input_length as usize,
+    );
 
     if let Err(error) = camera::release_frame() {
         log::error!("failed to release the camera frame: {error}");
@@ -322,8 +376,8 @@ pub fn encode_one() -> Result<VideoFrame, String> {
 
 /// 配信停止中にカメラのプレビューだけを更新する
 ///
-/// カメラから 1 フレーム取得し、PPA で 640x360 へ縮小してプレビュー用の
-/// YUV420 バッファーへ渡す。H.264 エンコードと送信は行わない。
+/// カメラから 1 フレーム取得し、PPA で 320x180 の RGB565 へ変換して
+/// プレビュー用のバッファーへ渡す。H.264 エンコードと送信は行わない。
 pub fn preview_one() -> Result<(), String> {
     let mut guard = PIPELINE
         .lock()
@@ -335,42 +389,36 @@ pub fn preview_one() -> Result<(), String> {
         return dummy::preview_dummy_frame(pipeline);
     }
     let camera_frame = camera::read_frame()?;
-    let preview_slot = ui::preview_yuv_acquire();
-    if preview_slot.is_null() {
-        let _ = camera::release_frame();
-        return Ok(());
-    }
-    let result = match pipeline.scaler.as_mut() {
-        Some(scaler) => {
-            let input = unsafe {
-                core::slice::from_raw_parts(camera_frame.data, camera_frame.length as usize)
-            };
-            let output =
-                unsafe { core::slice::from_raw_parts_mut(preview_slot, scaler.output_len()) };
-            scaler
-                .scale_into(input, output)
-                .map_err(|error| error.to_string())
-        }
-        None => {
-            // PPA を使わない構成ではプレビュー用の縮小を行わない。
-            Err("preview scaling is not available without the PPA scaler".to_owned())
-        }
-    };
-    match result {
-        Ok(()) => {
-            if pipeline.preview_frame_counter % PREVIEW_INTERVAL_FRAMES == 0 {
-                ui::preview_yuv_commit(preview_slot);
-            } else {
-                ui::preview_yuv_discard(preview_slot);
-            }
-            pipeline.preview_frame_counter = pipeline.preview_frame_counter.wrapping_add(1);
-        }
-        Err(error) => {
-            ui::preview_yuv_discard(preview_slot);
-            let _ = camera::release_frame();
+    // 間引きの対象外なら、カメラのフレームを読んだだけで返す。
+    if pipeline.preview_frame_counter % PREVIEW_INTERVAL_FRAMES != 0 {
+        pipeline.preview_frame_counter = pipeline.preview_frame_counter.wrapping_add(1);
+        if let Err(error) = camera::release_frame() {
             return Err(error);
         }
+        return Ok(());
     }
+    // 640x360 の H.264 設定では、まず H.264 用の PPA で 640x360 の YUV420 を作る。
+    // 1280x720 の設定ではカメラのフレームをそのままプレビュー用の PPA へ渡す。
+    let (yuv_ptr, yuv_len) = if let Some(scaler) = pipeline.scaler.as_mut() {
+        let output_len = scaler.output_len();
+        let dst_ptr = scaler.output_mut().as_mut_ptr();
+        let input =
+            unsafe { core::slice::from_raw_parts(camera_frame.data, camera_frame.length as usize) };
+        let output = unsafe { core::slice::from_raw_parts_mut(dst_ptr, output_len) };
+        if let Err(error) = scaler.scale_into(input, output) {
+            let _ = camera::release_frame();
+            return Err(error.to_string());
+        }
+        (dst_ptr as *const u8, output_len)
+    } else {
+        (camera_frame.data, camera_frame.length as usize)
+    };
+    let _ = render_preview_from_yuv(
+        pipeline.preview_scaler.as_ref(),
+        &mut pipeline.preview_frame_counter,
+        yuv_ptr,
+        yuv_len,
+    );
     if let Err(error) = camera::release_frame() {
         return Err(error);
     }

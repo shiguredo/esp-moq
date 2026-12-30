@@ -1,23 +1,23 @@
-//! カメラのワーカーから LVGL タスクへプレビューの YUV420 バッファーを渡し、RGB565 に変換する
+//! カメラのワーカーから LVGL タスクへプレビューの RGB565 バッファーを渡し、キャンバスへ表示する
+//!
+//! RGB565 への変換は PPA の SRM が行う。ここではバッファーの貸し借りと、
+//! 表示中のバッファーを書き込みから守る状態管理だけを扱う。
 
 use super::*;
 
-/// プレビューの YUV スロットの状態
+/// プレビューの RGB565 スロットの状態
 pub(super) const SLOT_FREE: u8 = 0;
 pub(super) const SLOT_WRITING: u8 = 1;
 pub(super) const SLOT_PENDING: u8 = 2;
-pub(super) const SLOT_READING: u8 = 3;
+pub(super) const SLOT_DISPLAYED: u8 = 3;
 
-/// カメラのワーカーと LVGL タスクで YUV のバッファーを貸し借りする状態
+/// カメラのワーカーと LVGL タスクで RGB565 のバッファーを貸し借りする状態
 pub(super) struct PreviewState {
-    pub(super) rgb_buffers: [*mut u16; PREVIEW_BUFFER_COUNT],
-    pub(super) yuv_buffers: [*mut u8; PREVIEW_BUFFER_COUNT],
-    pub(super) yuv_states: [u8; PREVIEW_BUFFER_COUNT],
-    pub(super) yuv_sequences: [u32; PREVIEW_BUFFER_COUNT],
+    pub(super) rgb_buffers: [*mut u8; PREVIEW_BUFFER_COUNT],
+    pub(super) rgb_states: [u8; PREVIEW_BUFFER_COUNT],
+    pub(super) rgb_sequences: [u32; PREVIEW_BUFFER_COUNT],
     pub(super) next_sequence: u32,
     pub(super) displayed_index: i32,
-    pub(super) convert_total_us: u32,
-    pub(super) convert_count: u32,
     pub(super) render_total_us: u32,
     pub(super) render_count: u32,
     pub(super) enabled: bool,
@@ -29,13 +29,10 @@ unsafe impl Send for PreviewState {}
 
 pub(super) static PREVIEW: Mutex<PreviewState> = Mutex::new(PreviewState {
     rgb_buffers: [core::ptr::null_mut(); PREVIEW_BUFFER_COUNT],
-    yuv_buffers: [core::ptr::null_mut(); PREVIEW_BUFFER_COUNT],
-    yuv_states: [SLOT_FREE; PREVIEW_BUFFER_COUNT],
-    yuv_sequences: [0; PREVIEW_BUFFER_COUNT],
+    rgb_states: [SLOT_FREE; PREVIEW_BUFFER_COUNT],
+    rgb_sequences: [0; PREVIEW_BUFFER_COUNT],
     next_sequence: 0,
     displayed_index: -1,
-    convert_total_us: 0,
-    convert_count: 0,
     render_total_us: 0,
     render_count: 0,
     enabled: false,
@@ -92,99 +89,44 @@ pub(super) unsafe extern "C" fn preview_tap_event_callback(event: *mut lv::lv_ev
     toggle_preview();
 }
 
-pub(super) fn clamp_preview_u8(value: i32) -> i32 {
-    value.clamp(0, 255)
-}
-
-pub(super) fn pack_preview_rgb565(y: i32, r_offset: i32, g_offset: i32, b_offset: i32) -> u16 {
-    let r = clamp_preview_u8((y + r_offset + 128) >> 8);
-    let g = clamp_preview_u8((y + g_offset + 128) >> 8);
-    let b = clamp_preview_u8((y + b_offset + 128) >> 8);
-    ((((r as u16) & 0xF8) << 8) | (((g as u16) & 0xFC) << 3) | ((b as u16) >> 3)) as u16
-}
-
-/// O_UYY_E_VYY 形式の YUV420 を RGB565 へ変換する
-pub(super) fn convert_preview_yuv_to_rgb565(
-    dst: *mut u16,
-    src: *const u8,
-    width: u32,
-    height: u32,
-) {
-    let line_bytes = width + (width >> 1);
-    let dst_width = width / 2;
-    let dst_height = height / 2;
-    for y in 0..dst_height {
-        let even = unsafe { src.add((y * 2 * line_bytes) as usize) };
-        let odd = unsafe { even.add(line_bytes as usize) };
-        let out = unsafe { dst.add((y * dst_width) as usize) };
-        let mut even = even;
-        let mut odd = odd;
-        for x in 0..dst_width {
-            let u = i32::from(unsafe { *even }) - 128;
-            let v = i32::from(unsafe { *odd }) - 128;
-            let r_offset = 409 * v;
-            let g_offset = -100 * u - 208 * v;
-            let b_offset = 516 * u;
-            let y0 = 298 * (i32::from(unsafe { *even.add(1) }) - 16);
-            unsafe { *out.add(x as usize) = pack_preview_rgb565(y0, r_offset, g_offset, b_offset) };
-            even = unsafe { even.add(3) };
-            odd = unsafe { odd.add(3) };
-        }
-    }
-}
-
 pub(super) unsafe extern "C" fn preview_timer_callback(_timer: *mut lv::lv_timer_t) {
     let camera_muted = get_camera_muted();
 
-    let (yuv_index, _newest) = {
+    let (new_index, old_index) = {
         let mut preview = preview();
         if !preview.user_enabled || camera_muted {
+            // 表示しないフレームは PENDING のまま溜めずに解放する。
             for index in 0..PREVIEW_BUFFER_COUNT {
-                if preview.yuv_states[index] == SLOT_PENDING {
-                    preview.yuv_states[index] = SLOT_FREE;
+                if preview.rgb_states[index] == SLOT_PENDING {
+                    preview.rgb_states[index] = SLOT_FREE;
                 }
             }
             return;
         }
-        let mut yuv_index: i32 = -1;
+        let mut new_index: i32 = -1;
         let mut newest_sequence: u32 = 0;
         for index in 0..PREVIEW_BUFFER_COUNT {
-            if preview.yuv_states[index] == SLOT_PENDING
-                && (yuv_index < 0 || preview.yuv_sequences[index] > newest_sequence)
+            if preview.rgb_states[index] == SLOT_PENDING
+                && (new_index < 0 || preview.rgb_sequences[index] > newest_sequence)
             {
-                yuv_index = index as i32;
-                newest_sequence = preview.yuv_sequences[index];
+                new_index = index as i32;
+                newest_sequence = preview.rgb_sequences[index];
             }
         }
-        if yuv_index >= 0 {
-            preview.yuv_states[yuv_index as usize] = SLOT_READING;
+        if new_index < 0 {
+            return;
         }
-        (yuv_index, newest_sequence)
+        let old_index = preview.displayed_index;
+        // 表示するバッファーはキャンバスが読んでいる間、書き込みから守る。
+        preview.rgb_states[new_index as usize] = SLOT_DISPLAYED;
+        preview.displayed_index = new_index;
+        (new_index as usize, old_index)
     };
-    if yuv_index < 0 {
-        return;
-    }
 
-    let (new_index, rgb_src, yuv_src, convert_us) = {
+    let rgb_src = {
         let preview = preview();
-        let new_index =
-            (preview.displayed_index + 1).rem_euclid(PREVIEW_BUFFER_COUNT as i32) as usize;
-        let rgb = preview.rgb_buffers[new_index];
-        let yuv = preview.yuv_buffers[yuv_index as usize];
-        drop(preview);
-        let convert_start_us = unsafe { sys::esp_timer_get_time() };
-        convert_preview_yuv_to_rgb565(rgb, yuv, PREVIEW_WIDTH, PREVIEW_HEIGHT);
-        let convert_us = (unsafe { sys::esp_timer_get_time() } - convert_start_us) as u32;
-        (new_index, rgb, yuv, convert_us)
+        preview.rgb_buffers[new_index]
     };
-    let _ = yuv_src;
-
-    {
-        let mut preview = preview();
-        preview.yuv_states[yuv_index as usize] = SLOT_FREE;
-        preview.displayed_index = new_index as i32;
-    }
-
     let (display, canvas, placeholder, placeholder_hidden) = {
         let ui = ui();
         (
@@ -205,6 +147,13 @@ pub(super) unsafe extern "C" fn preview_timer_callback(_timer: *mut lv::lv_timer
         );
         lv::lv_obj_invalidate(canvas);
     }
+    // キャンバスが新しいバッファーを指したあとに、前の表示用バッファーを解放する。
+    if old_index >= 0 && old_index != new_index as i32 {
+        let mut preview = preview();
+        if preview.rgb_states[old_index as usize] == SLOT_DISPLAYED {
+            preview.rgb_states[old_index as usize] = SLOT_FREE;
+        }
+    }
     let render_start_us = unsafe { sys::esp_timer_get_time() };
     unsafe { lv::lv_refr_now(display) };
     let render_us = (unsafe { sys::esp_timer_get_time() } - render_start_us) as u32;
@@ -217,8 +166,6 @@ pub(super) unsafe extern "C" fn preview_timer_callback(_timer: *mut lv::lv_timer
     let mut shared = shared();
     shared.preview_commits = shared.preview_commits.wrapping_add(1);
     let mut preview = preview();
-    preview.convert_total_us = preview.convert_total_us.wrapping_add(convert_us);
-    preview.convert_count = preview.convert_count.wrapping_add(1);
     preview.render_total_us = preview.render_total_us.wrapping_add(render_us);
     preview.render_count = preview.render_count.wrapping_add(1);
 }
@@ -230,15 +177,11 @@ pub(super) fn release_preview_buffers() {
             unsafe { sys::heap_caps_free(preview.rgb_buffers[index] as *mut c_void) };
             preview.rgb_buffers[index] = core::ptr::null_mut();
         }
-        if !preview.yuv_buffers[index].is_null() {
-            unsafe { sys::heap_caps_free(preview.yuv_buffers[index] as *mut c_void) };
-            preview.yuv_buffers[index] = core::ptr::null_mut();
-        }
     }
     preview.enabled = false;
     for index in 0..PREVIEW_BUFFER_COUNT {
-        preview.yuv_states[index] = SLOT_FREE;
-        preview.yuv_sequences[index] = 0;
+        preview.rgb_states[index] = SLOT_FREE;
+        preview.rgb_sequences[index] = 0;
     }
     preview.next_sequence = 0;
     preview.displayed_index = -1;
@@ -250,64 +193,82 @@ pub fn preview_active() -> bool {
     preview.initialized && preview.enabled && preview.user_enabled
 }
 
-/// プレビュー用の YUV420 バッファーを書き込むために取得する
-pub fn preview_yuv_acquire() -> *mut u8 {
+/// プレビューを表示できる状態か (初期化済みでバッファーを確保済み) を返す
+pub fn preview_enabled() -> bool {
+    let preview = preview();
+    preview.initialized && preview.enabled
+}
+
+/// プレビューを利用できない状態にする
+///
+/// LVGL のタイマーが稼働中のため、ここではバッファーを解放しない。
+/// 解放は UI の初期化に失敗したときに行う。
+pub fn preview_mark_unavailable() {
+    preview().enabled = false;
+}
+
+/// プレビュー用の RGB565 バッファーを書き込むために取得する
+///
+/// 書き込んだバッファーは [`preview_rgb_commit`] で LVGL タスクへ渡すか、
+/// [`preview_rgb_discard`] で返すこと。
+pub fn preview_rgb_acquire() -> *mut u8 {
     let mut preview = preview();
     if !preview.initialized || !preview.enabled || !preview.user_enabled {
         return core::ptr::null_mut();
     }
     let mut index: i32 = -1;
     for candidate in 0..PREVIEW_BUFFER_COUNT {
-        if preview.yuv_states[candidate] == SLOT_FREE {
+        if preview.rgb_states[candidate] == SLOT_FREE {
             index = candidate as i32;
             break;
         }
     }
     if index < 0 {
         // 空きが無いときは、まだ表示していない最も古いフレームを落として再利用する。
+        // 表示中のバッファーは LVGL が読んでいるため再利用しない。
         let mut oldest_sequence = u32::MAX;
         for candidate in 0..PREVIEW_BUFFER_COUNT {
-            if preview.yuv_states[candidate] == SLOT_PENDING
-                && preview.yuv_sequences[candidate] < oldest_sequence
+            if preview.rgb_states[candidate] == SLOT_PENDING
+                && preview.rgb_sequences[candidate] < oldest_sequence
             {
-                oldest_sequence = preview.yuv_sequences[candidate];
+                oldest_sequence = preview.rgb_sequences[candidate];
                 index = candidate as i32;
             }
         }
     }
     if index >= 0 {
-        preview.yuv_states[index as usize] = SLOT_WRITING;
-        preview.yuv_buffers[index as usize]
+        preview.rgb_states[index as usize] = SLOT_WRITING;
+        preview.rgb_buffers[index as usize]
     } else {
         core::ptr::null_mut()
     }
 }
 
-/// 書き込んだプレビュー用の YUV420 バッファーを LVGL タスクへ渡す
-pub fn preview_yuv_commit(buffer: *mut u8) {
+/// 書き込んだプレビュー用の RGB565 バッファーを LVGL タスクへ渡す
+pub fn preview_rgb_commit(buffer: *mut u8) {
     if buffer.is_null() {
         return;
     }
     let mut preview = preview();
     for index in 0..PREVIEW_BUFFER_COUNT {
-        if preview.yuv_buffers[index] == buffer && preview.yuv_states[index] == SLOT_WRITING {
-            preview.yuv_states[index] = SLOT_PENDING;
-            preview.yuv_sequences[index] = preview.next_sequence;
+        if preview.rgb_buffers[index] == buffer && preview.rgb_states[index] == SLOT_WRITING {
+            preview.rgb_states[index] = SLOT_PENDING;
+            preview.rgb_sequences[index] = preview.next_sequence;
             preview.next_sequence = preview.next_sequence.wrapping_add(1);
             break;
         }
     }
 }
 
-/// 取得したプレビュー用の YUV420 バッファーを、表示せずに返す
-pub fn preview_yuv_discard(buffer: *mut u8) {
+/// 取得したプレビュー用の RGB565 バッファーを、表示せずに返す
+pub fn preview_rgb_discard(buffer: *mut u8) {
     if buffer.is_null() {
         return;
     }
     let mut preview = preview();
     for index in 0..PREVIEW_BUFFER_COUNT {
-        if preview.yuv_buffers[index] == buffer && preview.yuv_states[index] == SLOT_WRITING {
-            preview.yuv_states[index] = SLOT_FREE;
+        if preview.rgb_buffers[index] == buffer && preview.rgb_states[index] == SLOT_WRITING {
+            preview.rgb_states[index] = SLOT_FREE;
             break;
         }
     }

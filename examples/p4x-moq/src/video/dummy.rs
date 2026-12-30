@@ -4,11 +4,7 @@ use core::ffi::{c_int, c_void};
 
 use esp_idf_svc::sys;
 
-use crate::ui;
-
-use super::{
-    PREVIEW_INTERVAL_FRAMES, VideoFrame, VideoPipeline, esp_err_name, finish_preview_frame,
-};
+use super::{VideoFrame, VideoPipeline, esp_err_name, render_preview_from_yuv};
 
 /// esp_cache_msync のフラグ: CPU からメモリーへ書き戻す (esp_cache.h の BIT(2))
 const ESP_CACHE_MSYNC_FLAG_DIR_C2M: c_int = 1 << 2;
@@ -98,15 +94,7 @@ pub(super) fn encode_dummy_frame(
     pipeline: &mut VideoPipeline,
     out_frame: &mut VideoFrame,
 ) -> Result<(), String> {
-    let preview_slot = ui::preview_yuv_acquire();
-    let (yuv, yuv_capacity) = if !preview_slot.is_null() {
-        (
-            preview_slot,
-            u32::from(pipeline.output_width) * u32::from(pipeline.output_height) * 3 / 2,
-        )
-    } else {
-        dummy_frame_buffer(pipeline)
-    };
+    let (yuv, yuv_capacity) = dummy_frame_buffer(pipeline);
     if yuv.is_null() {
         return Err("dummy frame buffer is not available".to_owned());
     }
@@ -116,7 +104,6 @@ pub(super) fn encode_dummy_frame(
     let frame_length = u32::from(width) * u32::from(height) * 3 / 2;
     if frame_length > yuv_capacity {
         log::error!("dummy frame does not fit the buffer: {frame_length} > {yuv_capacity}");
-        ui::preview_yuv_discard(preview_slot);
         return Err("dummy frame does not fit the buffer".to_owned());
     }
 
@@ -159,36 +146,36 @@ pub(super) fn encode_dummy_frame(
         }
         Err(error) => {
             log::error!("H.264 encode for the dummy source failed: {error}");
-            ui::preview_yuv_discard(preview_slot);
             return Err(error.to_string());
         }
     }
     out_frame.capture_wait_us = 0;
     out_frame.drain_us = 0;
     out_frame.scale_us = 0;
-    out_frame.preview_us = 0;
     out_frame.drained_frames = 0;
-
-    finish_preview_frame(pipeline, preview_slot, out_frame);
+    out_frame.preview_us = render_preview_from_yuv(
+        pipeline.preview_scaler.as_ref(),
+        &mut pipeline.preview_frame_counter,
+        yuv,
+        frame_length as usize,
+    );
     Ok(())
 }
 
 /// 配信停止中にダミー映像のプレビューだけを更新する
 pub(super) fn preview_dummy_frame(pipeline: &mut VideoPipeline) -> Result<(), String> {
-    let preview_slot = ui::preview_yuv_acquire();
-    if preview_slot.is_null() {
-        return Ok(());
+    let (yuv, yuv_capacity) = dummy_frame_buffer(pipeline);
+    if yuv.is_null() {
+        return Err("dummy frame buffer is not available".to_owned());
     }
     let width = pipeline.output_width;
     let height = pipeline.output_height;
     let frame_length = u32::from(width) * u32::from(height) * 3 / 2;
-    let preview_len = ui::PREVIEW_WIDTH * ui::PREVIEW_HEIGHT * 3 / 2;
-    if frame_length > preview_len {
-        ui::preview_yuv_discard(preview_slot);
-        return Err("dummy frame does not fit the preview buffer".to_owned());
+    if frame_length > yuv_capacity {
+        return Err("dummy frame does not fit the buffer".to_owned());
     }
     fill_dummy_yuv(
-        preview_slot,
+        yuv,
         width,
         height,
         (pipeline.dummy_phase % u32::from(width)) as u16,
@@ -198,7 +185,7 @@ pub(super) fn preview_dummy_frame(pipeline: &mut VideoPipeline) -> Result<(), St
     pipeline.dummy_frame_index += 1;
     let sync_error = unsafe {
         sys::esp_cache::esp_cache_msync(
-            preview_slot as *mut c_void,
+            yuv as *mut c_void,
             frame_length as usize,
             ESP_CACHE_MSYNC_FLAG_DIR_C2M,
         )
@@ -209,11 +196,11 @@ pub(super) fn preview_dummy_frame(pipeline: &mut VideoPipeline) -> Result<(), St
             esp_err_name(sync_error)
         );
     }
-    if pipeline.preview_frame_counter % PREVIEW_INTERVAL_FRAMES == 0 {
-        ui::preview_yuv_commit(preview_slot);
-    } else {
-        ui::preview_yuv_discard(preview_slot);
-    }
-    pipeline.preview_frame_counter = pipeline.preview_frame_counter.wrapping_add(1);
+    let _ = render_preview_from_yuv(
+        pipeline.preview_scaler.as_ref(),
+        &mut pipeline.preview_frame_counter,
+        yuv,
+        frame_length as usize,
+    );
     Ok(())
 }

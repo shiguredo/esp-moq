@@ -335,29 +335,21 @@ pub(super) unsafe extern "C" fn update_timer_callback(_timer: *mut lv::lv_timer_
     }
     if tick >= LOG_INTERVAL_TICKS {
         ui().update_tick_count = 0;
-        let (convert_avg_us, render_avg_us) = {
+        let render_avg_us = {
             let mut preview = preview();
-            let convert = if preview.convert_count > 0 {
-                preview.convert_total_us / preview.convert_count
-            } else {
-                0
-            };
             let render = if preview.render_count > 0 {
                 preview.render_total_us / preview.render_count
             } else {
                 0
             };
-            preview.convert_total_us = 0;
-            preview.convert_count = 0;
             preview.render_total_us = 0;
             preview.render_count = 0;
-            (convert, render)
+            render
         };
         log::info!(
-            "ui: stats_updates={} preview_commits={} preview_convert_us={} preview_render_us={}",
+            "ui: stats_updates={} preview_commits={} preview_render_us={}",
             stats_updates,
             preview_commits,
-            convert_avg_us,
             render_avg_us
         );
     }
