@@ -1,17 +1,18 @@
 //! CoreP4X の映像パイプライン (USB UVC MJPEG → ハードウェア JPEG デコード → H.264 → PPA プレビュー)
 //!
-//! USB カメラの MJPEG フレームは corep4x_camera コンポーネントが JPEG デコーダーで
+//! USB カメラの MJPEG フレームは esp-usb-cam クレートが JPEG デコーダーで
 //! YUV420 (O_UYY_E_VYY) に変換し、最新フレームを保持する。ここではそのフレームを
 //! H.264 ハードウェアエンコーダーへ渡し、プレビューは PPA で RGB565 に変換して
 //! UI へ渡す。
 
 use core::ffi::c_void;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use esp_driver_ppa::scaler::{OutputFormat, Scaler, ScalerConfig};
 use esp_h264::encoder::{Encoder, EncoderConfig, FrameType};
 use esp_idf_svc::sys;
-use esp_idf_svc::sys::corep4x_camera as camera;
+use esp_usb_cam as camera;
 
 use crate::ui;
 
@@ -169,44 +170,37 @@ pub fn init_with_config(config: &VideoConfig) -> Result<(), String> {
     }
 
     // USB Host と UVC ドライバーを起動する。カメラが接続されるまで待つ。
-    let start_error = unsafe { camera::corep4x_camera_start() };
-    if start_error != sys::ESP_OK {
-        return Err(format!(
-            "USB camera initialization failed: {}",
-            esp_err_name(start_error)
-        ));
-    }
-    let mut info = camera::corep4x_camera_info_t {
-        width: 0,
-        height: 0,
-        fps: 0,
+    let start_config = camera::Config {
+        width: WIDTH as u32,
+        height: HEIGHT as u32,
+        usb_host_power_cycle: Some(sys::corep4x_bsp::corep4x_bsp_usb_host_power_cycle),
     };
-    let wait_error = unsafe { camera::corep4x_camera_wait_ready(20_000, &mut info) };
-    if wait_error != sys::ESP_OK {
-        return Err(format!(
-            "USB UVC camera did not become ready within 20 seconds: {}",
-            esp_err_name(wait_error)
-        ));
+    if let Err(error) = camera::start(&start_config) {
+        return Err(format!("USB camera initialization failed: {error}"));
     }
+    let info = match camera::wait_ready(Duration::from_secs(20)) {
+        Ok(info) => info,
+        Err(error) => {
+            return Err(format!(
+                "USB UVC camera did not become ready within 20 seconds: {error}"
+            ));
+        }
+    };
     log::info!(
         "USB UVC camera ready: {}x{} MJPEG decoded to YUV420, camera_fps={}",
         info.width,
         info.height,
         info.fps
     );
-    let mut autofocus = false;
-    let focus_error = unsafe { camera::corep4x_camera_get_autofocus(&mut autofocus) };
-    if focus_error == sys::ESP_OK {
-        ui::set_autofocus_enabled(autofocus);
-        log::info!(
-            "autofocus current={}",
-            if autofocus { "enabled" } else { "disabled" }
-        );
-    } else {
-        log::warn!(
-            "failed to read autofocus state: {}",
-            esp_err_name(focus_error)
-        );
+    match camera::get_autofocus() {
+        Ok(autofocus) => {
+            ui::set_autofocus_enabled(autofocus);
+            log::info!(
+                "autofocus current={}",
+                if autofocus { "enabled" } else { "disabled" }
+            );
+        }
+        Err(error) => log::warn!("failed to read autofocus state: {error}"),
     }
 
     let encoder_config = EncoderConfig {
@@ -274,7 +268,7 @@ pub fn init_with_config(config: &VideoConfig) -> Result<(), String> {
 /// 切断イベントを受けた時点で false になり、カメラを再接続してストリームを
 /// 開始すると再び true になる。
 pub fn camera_connected() -> bool {
-    unsafe { camera::corep4x_camera_is_connected() }
+    camera::is_connected()
 }
 
 /// USB カメラから 1 フレーム取得して H.264 ハードウェアエンコーダーへ渡す
@@ -301,19 +295,19 @@ pub fn encode_one() -> Result<Option<VideoFrame>, String> {
     }
 
     let read_start_us = unsafe { sys::esp_timer_get_time() };
-    let mut frame_length = 0u32;
-    let read_ok = unsafe {
-        camera::corep4x_camera_read_frame(target, pipeline.frame_capacity, 200, &mut frame_length)
-    };
+    let target_slice =
+        unsafe { core::slice::from_raw_parts_mut(target, pipeline.frame_capacity as usize) };
+    let frame_length = camera::read_frame(target_slice, Duration::from_millis(200));
     let capture_wait_us = (unsafe { sys::esp_timer_get_time() } - read_start_us) as u32;
-    if !read_ok {
+    let Some(frame_length) = frame_length else {
         // 読み取り待ちの間に切断された場合だけエラーにする。接続されたまま
         // フレームが届いていないだけなら、呼び出し側に次の周期を待たせる。
         if !camera_connected() {
             return Err("USB camera is disconnected".to_owned());
         }
         return Ok(None);
-    }
+    };
+    let frame_length = frame_length as u32;
     if frame_length as usize != FRAME_BYTES {
         return Err(format!(
             "unexpected USB camera frame length: {frame_length} (expected {FRAME_BYTES})"
@@ -379,14 +373,13 @@ pub fn preview_one() -> Result<(), String> {
     if target.is_null() {
         return Err("video frame buffer is not available".to_owned());
     }
-    let mut frame_length = 0u32;
-    let read_ok = unsafe {
-        camera::corep4x_camera_read_frame(target, pipeline.frame_capacity, 100, &mut frame_length)
-    };
-    if !read_ok {
+    let target_slice =
+        unsafe { core::slice::from_raw_parts_mut(target, pipeline.frame_capacity as usize) };
+    let Some(frame_length) = camera::read_frame(target_slice, Duration::from_millis(100)) else {
         // フレームがまだ届いていないだけなので、エラーにせず次の周期で再試行する。
         return Ok(());
-    }
+    };
+    let frame_length = frame_length as u32;
     if frame_length as usize != FRAME_BYTES {
         return Err(format!(
             "unexpected USB camera frame length: {frame_length} (expected {FRAME_BYTES})"

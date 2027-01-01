@@ -1,10 +1,10 @@
-// CoreP4X の USB UVC カメラ入力を扱うコンポーネント。
+// ESP32-P4 の USB UVC カメラ入力を扱うコンポーネント。
 //
 // USB Host ライブラリと usb_host_uvc をインストールし、MJPEG フレームを
 // ESP32-P4 のハードウェア JPEG デコーダーで YUV420 (O_UYY_E_VYY) に変換する。
-// esp_h264 のエンコーダーがそのまま受け取れる形式・解像度で最新フレームを保持する。
+// esp_h264 のエンコーダーがそのまま受け取れる形式で最新フレームを保持する。
 
-#include "corep4x_camera.h"
+#include "esp_usb_cam.h"
 
 #include <inttypes.h>
 #include <stdlib.h>
@@ -21,17 +21,17 @@
 #include "usb/usb_host.h"
 #include "usb/uvc_host.h"
 
-#define TAG "corep4x_camera"
+#define TAG "esp_usb_cam"
 
-// H.264 エンコーダーへ渡す 1 フレームのバイト数 (YUV420)
-#define CAMERA_FRAME_BYTES \
-    (COREP4X_CAMERA_WIDTH * COREP4X_CAMERA_HEIGHT * 3U / 2U)
+// 初期化時の設定と、1 フレームの YUV420 のバイト数。
+static esp_usb_cam_config_t s_config = {0};
+static uint32_t s_frame_bytes = 0;
 
 static QueueHandle_t s_frame_queue = NULL;
 static SemaphoreHandle_t s_latest_lock = NULL;
 static SemaphoreHandle_t s_frame_ready = NULL;
 static jpeg_decoder_handle_t s_jpeg_decoder = NULL;
-// JPEG デコーダーが書き込むバッファーと、Rust 側が読む最新バッファーを入れ替えて使う。
+// JPEG デコーダーが書き込むバッファーと、呼び出し側が読む最新バッファーを入れ替えて使う。
 static uint8_t *s_decode_buffer = NULL;
 static uint8_t *s_latest_buffer = NULL;
 static uint32_t s_buffer_bytes = 0;
@@ -56,7 +56,7 @@ static volatile uint32_t s_dropped_frames = 0;
 // 直近 100 フレームの JPEG デコード時間の合計 (マイクロ秒)。
 static volatile uint64_t s_window_decode_us = 0;
 static volatile uint32_t s_window_decode_frames = 0;
-static corep4x_camera_info_t s_info = {0};
+static esp_usb_cam_info_t s_info = {0};
 // オートフォーカスと露出を操作する Camera Terminal の ID と対応状況。
 static uint8_t s_camera_terminal_id = 0;
 static volatile bool s_focus_auto_supported = false;
@@ -296,7 +296,7 @@ static void publish_decoded_frame(uint32_t decoded_len) {
         return;
     }
     // デコードに使ったバッファーを最新フレームと入れ替える。次回のデコードは
-    // 古いバッファーへ書き込むため、Rust 側のコピーとデコードが重ならない。
+    // 古いバッファーへ書き込むため、呼び出し側のコピーとデコードが重ならない。
     uint8_t *old_latest = s_latest_buffer;
     s_latest_buffer = s_decode_buffer;
     s_decode_buffer = old_latest;
@@ -322,7 +322,7 @@ static void decode_mjpeg_frame(const uvc_host_frame_t *frame) {
         }
         return;
     }
-    if (picture.width != COREP4X_CAMERA_WIDTH || picture.height != COREP4X_CAMERA_HEIGHT) {
+    if (picture.width != s_config.width || picture.height != s_config.height) {
         s_decode_errors++;
         if (s_decode_errors == 1 || (s_decode_errors % 100) == 0) {
             ESP_LOGW(TAG, "unexpected MJPEG size: %" PRIu32 "x%" PRIu32 " (errors=%" PRIu32 ")",
@@ -348,11 +348,11 @@ static void decode_mjpeg_frame(const uvc_host_frame_t *frame) {
         }
         return;
     }
-    if (decoded_len != CAMERA_FRAME_BYTES) {
+    if (decoded_len != s_frame_bytes) {
         s_decode_errors++;
         if (s_decode_errors == 1 || (s_decode_errors % 100) == 0) {
             ESP_LOGW(TAG, "unexpected decoded JPEG size: %" PRIu32 " (expected %u, errors=%" PRIu32 ")",
-                     decoded_len, (unsigned)CAMERA_FRAME_BYTES, s_decode_errors);
+                     decoded_len, (unsigned)s_frame_bytes, s_decode_errors);
         }
         return;
     }
@@ -496,45 +496,52 @@ static uvc_host_stream_hdl_t current_stream(void) {
     return stream;
 }
 
-// ストリームを閉じずに停止と再開を行い、カメラのファームウェアが止めたストリームを復旧させる。
-static bool restart_stream(uvc_host_stream_hdl_t stream) {
-    if (stream == NULL || s_stream_lock == NULL ||
-        xSemaphoreTake(s_stream_lock, portMAX_DELAY) != pdTRUE) {
-        return false;
-    }
-    // 停止前にキューに残っているフレームを UVC ドライバーへ返す。
-    uvc_host_frame_t *queued = NULL;
-    while (xQueueReceive(s_frame_queue, &queued, 0) == pdTRUE) {
-        uvc_host_frame_return(stream, queued);
-    }
-    esp_err_t error = uvc_host_stream_stop(stream);
-    if (error != ESP_OK && error != ESP_ERR_INVALID_STATE) {
-        xSemaphoreGive(s_stream_lock);
-        ESP_LOGW(TAG, "uvc_host_stream_stop failed during restart: %s", esp_err_to_name(error));
-        return false;
-    }
-    // 停止処理の間に切断イベントが届いた場合は再開しない。
-    if (s_stream_error) {
-        xSemaphoreGive(s_stream_lock);
-        return false;
-    }
-    s_ready = false;
-    if (s_latest_lock != NULL &&
-        xSemaphoreTake(s_latest_lock, portMAX_DELAY) == pdTRUE) {
-        s_latest_len = 0;
-        xSemaphoreGive(s_latest_lock);
-    }
-    if (s_frame_ready != NULL) {
-        xSemaphoreTake(s_frame_ready, 0);
-    }
-    error = uvc_host_stream_start(stream);
-    xSemaphoreGive(s_stream_lock);
+// 5 秒以上フレームが届かないときに、USB ルートポートの電源を落として
+// 実行中の URB を NO_DEVICE で完了させる。
+//
+// ESP32-P4 の USB ホストは、長時間の UVC 配信で isochronous チャネルが
+// 通知なしに停止することがある (espressif/esp-usb #681)。この状態で
+// uvc_host_stream_stop() や uvc_host_stream_close() を呼ぶと、制御転送が
+// タイムアウトするまでブロックし、インターフェースも解放できない
+// (espressif/esp-usb #633)。ルートポートの電源を先に落とすと、実行中の
+// URB が NO_DEVICE で完了し、ストリームを閉じて再接続できる。
+static void recover_stalled_stream(void) {
+    ESP_LOGW(TAG, "no UVC frame for 5 seconds; power cycling the USB root port");
+    // 電源が落ちていればデバイスは列挙されていない。列挙されたままなら
+    // USB ホストのチャネルだけが停止していると判断できる。
+    usb_host_lib_info_t host_info = {0};
+    const esp_err_t info_error = usb_host_lib_info(&host_info);
+    ESP_LOGI(TAG, "USB host info before recovery: devices=%d clients=%d suspended=%d error=%s",
+             (int)host_info.num_devices, (int)host_info.num_clients,
+             host_info.root_port_suspended ? 1 : 0, esp_err_to_name(info_error));
+    esp_err_t error = usb_host_lib_set_root_port_power(false);
     if (error != ESP_OK) {
-        ESP_LOGW(TAG, "failed to restart the UVC stream: %s", esp_err_to_name(error));
-        return false;
+        ESP_LOGW(TAG, "usb_host_lib_set_root_port_power(false) failed: %s",
+                 esp_err_to_name(error));
     }
-    ESP_LOGI(TAG, "UVC camera stream restarted");
-    return true;
+    // ルートポートの停止で切断イベントが届き、UVC ドライバーがストリームを
+    // 一時停止するまで待つ。ここで待たずに close すると、停止済みのポートへ
+    // 制御転送を出してタイムアウトする。
+    const TickType_t started = xTaskGetTickCount();
+    while (!s_stream_error && (xTaskGetTickCount() - started) < pdMS_TO_TICKS(1000)) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    close_stream(true);
+    // カメラ側のファームウェアが停止している場合に備えて、USB Host の 5V も
+    // 入れ直す。ルートポートの電源が落ちている間にカメラをリセットする。
+    if (s_config.usb_host_power_cycle != NULL) {
+        const esp_err_t power_error = s_config.usb_host_power_cycle();
+        if (power_error != ESP_OK) {
+            ESP_LOGW(TAG, "failed to power cycle the USB host 5V: %s",
+                     esp_err_to_name(power_error));
+        }
+    }
+    error = usb_host_lib_set_root_port_power(true);
+    if (error != ESP_OK) {
+        ESP_LOGW(TAG, "usb_host_lib_set_root_port_power(true) failed: %s",
+                 esp_err_to_name(error));
+    }
+    ESP_LOGI(TAG, "USB root port power cycled");
 }
 
 static void camera_task(void *arg) {
@@ -549,8 +556,8 @@ static void camera_task(void *arg) {
             config.usb.vid = UVC_HOST_ANY_VID;
             config.usb.pid = UVC_HOST_ANY_PID;
             config.usb.uvc_stream_index = 0;
-            config.vs_format.h_res = COREP4X_CAMERA_WIDTH;
-            config.vs_format.v_res = COREP4X_CAMERA_HEIGHT;
+            config.vs_format.h_res = s_config.width;
+            config.vs_format.v_res = s_config.height;
             // 0 を指定するとカメラの既定のフレーム間隔になる。解像度と格式だけを固定し、
             // FPS はカメラに任せる。映像パイプラインは 20 fps で最新フレームを取り出す。
             config.vs_format.fps = 0.0f;
@@ -569,8 +576,9 @@ static void camera_task(void *arg) {
                 TickType_t now = xTaskGetTickCount();
                 if (s_last_open_log_tick == 0 ||
                     (now - s_last_open_log_tick) >= pdMS_TO_TICKS(10000)) {
-                    ESP_LOGW(TAG, "waiting for a UVC camera (%dx%d MJPEG): %s",
-                             COREP4X_CAMERA_WIDTH, COREP4X_CAMERA_HEIGHT, esp_err_to_name(error));
+                    ESP_LOGW(TAG, "waiting for a UVC camera (%ux%u MJPEG): %s",
+                             (unsigned)s_config.width, (unsigned)s_config.height,
+                             esp_err_to_name(error));
                     s_last_open_log_tick = now;
                 }
                 vTaskDelay(pdMS_TO_TICKS(1000));
@@ -596,8 +604,8 @@ static void camera_task(void *arg) {
             s_connected = true;
             s_last_open_log_tick = 0;
             last_frame_tick = xTaskGetTickCount();
-            ESP_LOGI(TAG, "UVC camera stream started: %dx%d MJPEG", COREP4X_CAMERA_WIDTH,
-                     COREP4X_CAMERA_HEIGHT);
+            ESP_LOGI(TAG, "UVC camera stream started: %ux%u MJPEG", (unsigned)s_config.width,
+                     (unsigned)s_config.height);
             if (s_stream_error) {
                 // 開始処理の途中で切断された場合は、ハンドルを片付けて閉じる。
                 close_stream(true);
@@ -615,14 +623,9 @@ static void camera_task(void *arg) {
             if (s_stream_error) {
                 close_stream(true);
             } else if ((xTaskGetTickCount() - last_frame_tick) >= pdMS_TO_TICKS(5000)) {
-                // カメラのファームウェアがストリームを止めたまま復帰しないことがある。
-                // フレームが 5 秒届かないときは、デバイスを解放せずにストリームだけ停止して再開する。
-                ESP_LOGW(TAG, "no UVC frame for 5 seconds; restarting the stream");
-                if (restart_stream(stream)) {
-                    last_frame_tick = xTaskGetTickCount();
-                } else {
-                    close_stream(s_stream_error);
-                }
+                // カメラのファームウェアまたは USB ホストのチャネルが停止した
+                // 場合は、ルートポートを電源断してからストリームを開き直す。
+                recover_stalled_stream();
             }
             continue;
         }
@@ -640,10 +643,25 @@ static void camera_task(void *arg) {
     }
 }
 
-esp_err_t corep4x_camera_start(void) {
+esp_err_t esp_usb_cam_start(const esp_usb_cam_config_t *config) {
+    if (config == NULL || config->width < 2 || config->height < 2 ||
+        (config->width % 2) != 0 || (config->height % 2) != 0) {
+        ESP_LOGE(TAG, "invalid USB camera size: %ux%u",
+                 config != NULL ? (unsigned)config->width : 0U,
+                 config != NULL ? (unsigned)config->height : 0U);
+        return ESP_ERR_INVALID_ARG;
+    }
     if (s_started) {
         return ESP_OK;
     }
+    const uint64_t frame_bytes = (uint64_t)config->width * config->height * 3U / 2U;
+    if (frame_bytes == 0 || frame_bytes > UINT32_MAX) {
+        ESP_LOGE(TAG, "USB camera frame size is out of range: %ux%u",
+                 (unsigned)config->width, (unsigned)config->height);
+        return ESP_ERR_INVALID_ARG;
+    }
+    s_config = *config;
+    s_frame_bytes = (uint32_t)frame_bytes;
 
     s_frame_queue = xQueueCreate(3, sizeof(uvc_host_frame_t *));
     s_latest_lock = xSemaphoreCreateMutex();
@@ -661,13 +679,13 @@ esp_err_t corep4x_camera_start(void) {
     memory_config.buffer_direction = JPEG_DEC_ALLOC_OUTPUT_BUFFER;
     size_t allocated_bytes = 0;
     s_decode_buffer =
-        jpeg_alloc_decoder_mem(CAMERA_FRAME_BYTES, &memory_config, &allocated_bytes);
+        jpeg_alloc_decoder_mem(s_frame_bytes, &memory_config, &allocated_bytes);
     if (s_decode_buffer == NULL) {
         ESP_LOGE(TAG, "failed to allocate the JPEG decoder output buffer");
         return ESP_ERR_NO_MEM;
     }
     s_latest_buffer =
-        jpeg_alloc_decoder_mem(CAMERA_FRAME_BYTES, &memory_config, &allocated_bytes);
+        jpeg_alloc_decoder_mem(s_frame_bytes, &memory_config, &allocated_bytes);
     if (s_latest_buffer == NULL) {
         ESP_LOGE(TAG, "failed to allocate the latest camera frame buffer");
         return ESP_ERR_NO_MEM;
@@ -710,7 +728,7 @@ esp_err_t corep4x_camera_start(void) {
         return error;
     }
 
-    // USB のデコード処理はコア 0 に置き、MOQT セッションと LVGL が動くコア 1 を空ける。
+    // USB のデコード処理はコア 0 に置き、アプリの処理が動くコア 1 を空ける。
     if (xTaskCreatePinnedToCore(camera_task, "uvc_camera", 8192, NULL, 10, &s_camera_task, 0) !=
         pdPASS) {
         ESP_LOGE(TAG, "failed to create the UVC camera task");
@@ -722,7 +740,7 @@ esp_err_t corep4x_camera_start(void) {
     return ESP_OK;
 }
 
-esp_err_t corep4x_camera_wait_ready(uint32_t timeout_ms, corep4x_camera_info_t *info) {
+esp_err_t esp_usb_cam_wait_ready(uint32_t timeout_ms, esp_usb_cam_info_t *info) {
     if (!s_started) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -739,8 +757,8 @@ esp_err_t corep4x_camera_wait_ready(uint32_t timeout_ms, corep4x_camera_info_t *
     return ESP_OK;
 }
 
-bool corep4x_camera_read_frame(uint8_t *out, uint32_t out_capacity, uint32_t timeout_ms,
-                               uint32_t *out_len) {
+bool esp_usb_cam_read_frame(uint8_t *out, uint32_t out_capacity, uint32_t timeout_ms,
+                            uint32_t *out_len) {
     if (out == NULL || out_len == NULL || s_frame_ready == NULL || s_latest_lock == NULL) {
         return false;
     }
@@ -759,15 +777,15 @@ bool corep4x_camera_read_frame(uint8_t *out, uint32_t out_capacity, uint32_t tim
     return ok;
 }
 
-bool corep4x_camera_is_connected(void) {
+bool esp_usb_cam_is_connected(void) {
     return s_connected;
 }
 
-bool corep4x_camera_autofocus_supported(void) {
+bool esp_usb_cam_autofocus_supported(void) {
     return s_focus_auto_supported;
 }
 
-esp_err_t corep4x_camera_get_autofocus(bool *enabled) {
+esp_err_t esp_usb_cam_get_autofocus(bool *enabled) {
     if (enabled == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -790,7 +808,7 @@ esp_err_t corep4x_camera_get_autofocus(bool *enabled) {
     return error;
 }
 
-esp_err_t corep4x_camera_set_autofocus(bool enabled) {
+esp_err_t esp_usb_cam_set_autofocus(bool enabled) {
     if (!s_focus_auto_supported || !s_connected || s_stream_lock == NULL ||
         xSemaphoreTake(s_stream_lock, portMAX_DELAY) != pdTRUE) {
         return ESP_ERR_INVALID_STATE;

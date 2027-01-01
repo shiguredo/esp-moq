@@ -15,11 +15,6 @@ bindings_header = "bindings/corep4x_bsp_api.h"
 bindings_module = "corep4x_bsp"
 
 [[package.metadata.esp-idf-sys.extra_components]]
-component_dirs = ["components/corep4x_camera"]
-bindings_header = "bindings/corep4x_camera_api.h"
-bindings_module = "corep4x_camera"
-
-[[package.metadata.esp-idf-sys.extra_components]]
 component_dirs = ["components/esp_lcd_touch_cst3xx"]
 
 [[package.metadata.esp-idf-sys.extra_components]]
@@ -35,7 +30,7 @@ bindings_module = "lvgl"
 component_dirs = ["components/esp_cache_arbiter_fix"]
 
 # CoreP4X のボード初期化で使う M5Stack の I/O エキスパンダーと電源管理 IC、
-# ST7102 の MIPI-DSI 液晶、CST3530 のタッチ、LVGL、UVC カメラのコンポーネント。
+# ST7102 の MIPI-DSI 液晶、CST3530 のタッチ、LVGL のコンポーネント。
 # LVGL と esp_lvgl_port は更新でビルドが壊れないようここで固定する。
 [[package.metadata.esp-idf-sys.extra_components]]
 remote_component = { name = "m5stack/m5ioe1", version = "1.0.9" }
@@ -54,9 +49,6 @@ remote_component = { name = "espressif/esp_lvgl_port", version = "2.9.3" }
 
 [[package.metadata.esp-idf-sys.extra_components]]
 remote_component = { name = "lvgl/lvgl", version = "9.6.1" }
-
-[[package.metadata.esp-idf-sys.extra_components]]
-remote_component = { name = "espressif/usb_host_uvc", version = "2.6.1" }
 
 [[bin]]
 harness = false
@@ -94,6 +86,8 @@ esp-driver-ppa = { path = "../../esp-driver-ppa" }
 esp-h264 = { path = "../../esp-h264" }
 # Opus エンコーダーの薄いラッパー
 esp-opus = { path = "../../esp-opus" }
+# USB UVC カメラのストリーム管理と MJPEG デコードの薄いラッパー
+esp-usb-cam = { path = "../../esp-usb-cam" }
 
 # このリポジトリの MoQ トランスポート層 (QUIC 専用)。
 # 暗号バックエンドと TLS 設定も含む

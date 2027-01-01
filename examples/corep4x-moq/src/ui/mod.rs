@@ -14,8 +14,8 @@
 pub(super) use core::ffi::c_void;
 pub(super) use esp_idf_svc::sys;
 pub(super) use esp_idf_svc::sys::corep4x_bsp as bsp;
-pub(super) use esp_idf_svc::sys::corep4x_camera as camera;
 pub(super) use esp_idf_svc::sys::lvgl as lv;
+pub(super) use esp_usb_cam as camera;
 pub(super) use std::ffi::CString;
 pub(super) use std::sync::atomic::{AtomicI32, Ordering};
 pub(super) use std::sync::{Mutex, MutexGuard};

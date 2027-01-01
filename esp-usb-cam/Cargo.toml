@@ -1,0 +1,21 @@
+[package]
+name = "esp-usb-cam"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[package.metadata.esp-idf-sys.extra_components]]
+component_dirs = ["components/esp_usb_cam"]
+bindings_header = "include/esp_usb_cam_api.h"
+bindings_module = "esp_usb_cam"
+
+[[package.metadata.esp-idf-sys.extra_components]]
+remote_component = { name = "espressif/usb_host_uvc", version = "2.6.1" }
+
+# ESP-IDF ターゲットでだけ bindings を使う。ホストでは空のクレートになる。
+[target.'cfg(target_os = "espidf")'.dependencies]
+# esp-idf-sys が生成する esp_usb_cam の bindings
+esp-idf-svc = { workspace = true }
+# 初期化と復旧のログ
+log = { workspace = true }

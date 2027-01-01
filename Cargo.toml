@@ -7,6 +7,7 @@ members = [
   "esp-h264",
   "esp-moq",
   "esp-opus",
+  "esp-usb-cam",
   "esp-video",
 ]
 # examples/tab5-moq、examples/p4x-moq、examples/corep4x-moq は独立したパッケージなので、

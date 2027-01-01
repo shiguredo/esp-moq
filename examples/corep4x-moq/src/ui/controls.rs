@@ -152,10 +152,9 @@ pub(super) fn update_autofocus_button(
 
 pub(super) fn toggle_autofocus() {
     let next = !autofocus_enabled();
-    let error = unsafe { camera::corep4x_camera_set_autofocus(next) };
-    if error != sys::ESP_OK {
+    if let Err(error) = camera::set_autofocus(next) {
         log::warn!(
-            "failed to set autofocus to {}: ESP error {error}",
+            "failed to set autofocus to {}: {error}",
             if next { "enabled" } else { "disabled" }
         );
         return;

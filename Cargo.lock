@@ -647,6 +647,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "esp-usb-cam"
+version = "0.0.0"
+dependencies = [
+ "esp-idf-svc",
+ "log",
+]
+
+[[package]]
 name = "esp-video"
 version = "0.0.0"
 dependencies = [

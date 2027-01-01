@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "corep4x_camera.c"
+    SRCS "esp_usb_cam.c"
     INCLUDE_DIRS "include"
     REQUIRES
         espressif__usb_host_uvc

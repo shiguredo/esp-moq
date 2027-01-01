@@ -110,6 +110,14 @@ USB カメラのフォーマット一覧に `UVC format=MJPEG 640x480` が含ま
 停止中にカメラを抜いた場合は、`PUBLISH` を押したときに `NO CAMERA` で
 カメラの復帰を待ちます。`STOP` を押すと復帰待ちをやめて停止します。
 
+### 既知の問題
+
+長時間の UVC 配信で、USB カメラからフレームが届かなくなることがあります
+([espressif/esp-usb #681](https://github.com/espressif/esp-usb/issues/681))。
+5 秒以上フレームが届かない場合は USB ルートポートと USB Host の 5V を入れ直して
+自動復旧します。復旧中は一瞬 `NO CAMERA` になり、配信の再開まで数十秒かかる
+ことがあります。
+
 ### 操作
 
 CoreP4X の 480x480 液晶と CST3530 タッチで操作します。

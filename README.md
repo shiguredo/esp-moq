@@ -45,6 +45,8 @@ QUIC を利用して任意のデータをやり取りするためのプロトコ
   - `esp-h264`: H.264 ハードウェアエンコーダー
   - `esp-video`: カメラの Camera Serial Interface 初期化と
     Video for Linux 2 キャプチャ
+  - `esp-usb-cam`: USB UVC カメラの MJPEG をハードウェア JPEG デコーダーで
+    YUV420 に変換し、最新フレームを保持する
   - `esp-driver-ppa`: Pixel Processing Accelerator (PPA) の YUV420 スケーリング
   - `esp-cache`: ESP-IDF のキャッシュ機能
 

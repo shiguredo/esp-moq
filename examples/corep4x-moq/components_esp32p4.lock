@@ -319,6 +319,6 @@ direct_dependencies:
 - lvgl/lvgl
 - m5stack/m5ioe1
 - m5stack/m5pm1
-manifest_hash: c3170b94cc9e0a49a4bb775d641041ffdece197ee3f022c94a815872dff95001
+manifest_hash: 011f9264a0c031cd488548e9f6f5e4b9ec6ec1297fa00decc9b08ee17a4e9b52
 target: esp32p4
 version: 3.0.0

@@ -21,6 +21,7 @@ readonly COMPONENT_DIRS=(
     "esp-driver-ppa"
     "esp-h264"
     "esp-opus"
+    "esp-usb-cam"
     "esp-cache"
     "esp-moq"
 )

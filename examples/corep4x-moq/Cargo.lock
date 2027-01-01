@@ -279,6 +279,7 @@ dependencies = [
  "esp-h264",
  "esp-idf-svc",
  "esp-opus",
+ "esp-usb-cam",
  "libc",
  "log",
  "shiguredo_esp_moq",
@@ -662,6 +663,14 @@ name = "esp-opus"
 version = "0.0.0"
 dependencies = [
  "esp-idf-svc",
+]
+
+[[package]]
+name = "esp-usb-cam"
+version = "0.0.0"
+dependencies = [
+ "esp-idf-svc",
+ "log",
 ]
 
 [[package]]

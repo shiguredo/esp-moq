@@ -23,6 +23,10 @@ void *corep4x_bsp_i2c_handle(void);
 // 音声チップ (ES8311 / ES7210) の電源を入れる。何度呼んでも同じ結果になる。
 esp_err_t corep4x_bsp_audio_power_on(void);
 
+// USB-A と USB-C Host の 5V 出力を落として入れ直し、接続された USB デバイスを
+// リセットする。USB カメラが応答しなくなったときの復旧に使う。
+esp_err_t corep4x_bsp_usb_host_power_cycle(void);
+
 // ST7102 の MIPI-DSI 液晶と CST3530 タッチを初期化し、LVGL のディスプレイとして登録する。
 // 成功したら LVGL の lv_display_t* を *display に格納する。
 esp_err_t corep4x_bsp_display_start(void **display);

@@ -480,6 +480,32 @@ esp_err_t corep4x_bsp_audio_power_on(void) {
     return ESP_OK;
 }
 
+esp_err_t corep4x_bsp_usb_host_power_cycle(void) {
+    if (!s_ioe_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    // USB-A と USB-C Host の 5V を落とし、カメラのファームウェアもリセットする。
+    esp_err_t error = set_ioe_output(PIN_USBA_PWR, LOW, M5IOE1_DRIVE_PUSHPULL);
+    if (error != ESP_OK) {
+        return error;
+    }
+    error = set_ioe_output(PIN_P4USBC_PWR, LOW, M5IOE1_DRIVE_PUSHPULL);
+    if (error != ESP_OK) {
+        return error;
+    }
+    vTaskDelay(pdMS_TO_TICKS(200));
+    error = set_ioe_output(PIN_USBA_PWR, HIGH, M5IOE1_DRIVE_PUSHPULL);
+    if (error != ESP_OK) {
+        return error;
+    }
+    error = set_ioe_output(PIN_P4USBC_PWR, HIGH, M5IOE1_DRIVE_PUSHPULL);
+    if (error != ESP_OK) {
+        return error;
+    }
+    ESP_LOGI(TAG, "USB host 5V power cycled");
+    return ESP_OK;
+}
+
 esp_err_t corep4x_bsp_display_start(void **display) {
     if (display == nullptr) {
         return ESP_ERR_INVALID_ARG;
