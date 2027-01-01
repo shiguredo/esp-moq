@@ -1,0 +1,16 @@
+[package]
+name = "esp-opus"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[package.metadata.esp-idf-sys.extra_components]]
+remote_component = { name = "espressif/esp_audio_codec", version = "2.5.0" }
+bindings_header = "include/esp_opus_api.h"
+bindings_module = "esp_opus"
+
+# ESP-IDF ターゲットでだけ bindings を使う。ホストでは空のクレートになる。
+[target.'cfg(target_os = "espidf")'.dependencies]
+# esp-idf-sys が生成する esp_opus_enc / esp_opus_dec の bindings
+esp-idf-svc = { workspace = true }

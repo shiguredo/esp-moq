@@ -1,0 +1,18 @@
+[package]
+name = "esp-h264"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[package.metadata.esp-idf-sys.extra_components]]
+remote_component = { name = "espressif/esp_h264", version = "1.5.2" }
+bindings_header = "include/esp_h264_api.h"
+bindings_module = "esp_h264"
+
+# ESP-IDF ターゲットでだけ bindings を使う。ホストでは空のクレートになる。
+[target.'cfg(target_os = "espidf")'.dependencies]
+# esp-idf-sys が生成する esp_h264 の bindings
+esp-idf-svc = { workspace = true }
+# 破棄時に失敗を報告する
+log = { workspace = true }

@@ -1,0 +1,7 @@
+# 16 MB フラッシュのほぼ全体をアプリ (factory) に割り当てるパーティションテーブル。
+# アプリのイメージが 4 MB を超えるため、espflash の既定 (4 MB) や
+# ESP-IDF の既定の singleapp (1 MB) では収まらない。
+# Name,   Type, SubType, Offset,  Size
+nvs,      data, nvs,     0x9000,  0x6000
+phy_init, data, phy,     0xf000,  0x1000
+factory,  app,  factory, 0x10000, 0xfa0000

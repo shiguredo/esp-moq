@@ -1,0 +1,119 @@
+[package]
+name = "corep4x-moq"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[package.metadata.esp-idf-sys]
+# sdkconfig.defaults はパッケージ直下からの相対パスで指定する
+esp_idf_sdkconfig_defaults = ["sdkconfig.defaults"]
+
+[[package.metadata.esp-idf-sys.extra_components]]
+component_dirs = ["components/corep4x_bsp"]
+bindings_header = "bindings/corep4x_bsp_api.h"
+bindings_module = "corep4x_bsp"
+
+[[package.metadata.esp-idf-sys.extra_components]]
+component_dirs = ["components/corep4x_camera"]
+bindings_header = "bindings/corep4x_camera_api.h"
+bindings_module = "corep4x_camera"
+
+[[package.metadata.esp-idf-sys.extra_components]]
+component_dirs = ["components/esp_lcd_touch_cst3xx"]
+
+[[package.metadata.esp-idf-sys.extra_components]]
+bindings_header = "bindings/esp_lvgl_port_api.h"
+bindings_module = "esp_lvgl_port"
+
+[[package.metadata.esp-idf-sys.extra_components]]
+bindings_header = "bindings/lvgl_api.h"
+bindings_module = "lvgl"
+
+# ESP32-P4 の L1 D-cache arbitration livelock を回避する C コンポーネント (IDFGH-18624)
+[[package.metadata.esp-idf-sys.extra_components]]
+component_dirs = ["components/esp_cache_arbiter_fix"]
+
+# CoreP4X のボード初期化で使う M5Stack の I/O エキスパンダーと電源管理 IC、
+# ST7102 の MIPI-DSI 液晶、CST3530 のタッチ、LVGL、UVC カメラのコンポーネント。
+# LVGL と esp_lvgl_port は更新でビルドが壊れないようここで固定する。
+[[package.metadata.esp-idf-sys.extra_components]]
+remote_component = { name = "m5stack/m5ioe1", version = "1.0.9" }
+
+[[package.metadata.esp-idf-sys.extra_components]]
+remote_component = { name = "m5stack/m5pm1", version = "1.0.7" }
+
+[[package.metadata.esp-idf-sys.extra_components]]
+remote_component = { name = "kevincoooool/esp_lcd_st7102", version = "1.0.4" }
+
+[[package.metadata.esp-idf-sys.extra_components]]
+remote_component = { name = "espressif/esp_lcd_touch", version = "1.2.1" }
+
+[[package.metadata.esp-idf-sys.extra_components]]
+remote_component = { name = "espressif/esp_lvgl_port", version = "2.9.3" }
+
+[[package.metadata.esp-idf-sys.extra_components]]
+remote_component = { name = "lvgl/lvgl", version = "9.6.1" }
+
+[[package.metadata.esp-idf-sys.extra_components]]
+remote_component = { name = "espressif/usb_host_uvc", version = "2.6.1" }
+
+[[bin]]
+harness = false
+name = "corep4x-moq"
+path = "src/main.rs"
+
+[dependencies]
+# ESP-IDF のランタイム (Ethernet、SNTP、NVS、タスク、ログ)
+esp-idf-svc = "0.54"
+# esp-idf-sys 0.39.0 の libc チェックは libc 0.2.192 で espidf 向けの flock が
+# 削除されて失敗する。ビルドが通る 0.2.191 に固定する。
+libc = "=0.2.191"
+# ログ出力。ESP-IDF のログブリッジ (esp-idf-svc) へ流す
+log = "0.4"
+
+# corep4x-moq の非同期ランタイムとネットワーク I/O 向け。
+tokio = {
+  version = "1.54",
+  default-features = false,
+  features = [
+    "macros",
+    "rt",
+    "sync",
+    "time",
+  ],
+}
+
+# ESP-IDF のキャッシュ同期 API を esp-idf-sys の sys モジュールへ公開する
+esp-cache = { path = "../../esp-cache" }
+# esp_codec_dev の C API (ES7210 の音声入力を含む) を bindgen で Rust に公開する
+esp-codec-dev = { path = "../../esp-codec-dev" }
+# プレビューの YUV420 を RGB565 へ変換する PPA の薄いラッパー
+esp-driver-ppa = { path = "../../esp-driver-ppa" }
+# H.264 ハードウェアエンコーダーの薄いラッパー
+esp-h264 = { path = "../../esp-h264" }
+# Opus エンコーダーの薄いラッパー
+esp-opus = { path = "../../esp-opus" }
+
+# このリポジトリの MoQ トランスポート層 (QUIC 専用)。
+# 暗号バックエンドと TLS 設定も含む
+shiguredo_esp_moq = { path = "../../esp-moq", default-features = false, features = ["esp32p4x-crypto"] }
+# `moqt_uri` の MSF fragment から Track Namespace を取り出すため
+shiguredo_moqt = { git = "https://github.com/shiguredo/moqt-rs", branch = "develop", default-features = false }
+
+[build-dependencies]
+# ESP-IDF のビルド環境と extra_components の設定
+embuild = "0.33"
+# cfg.toml の設定をビルド時に読む
+shiguredo_toml = "2026.3"
+
+# 独立したパッケージとして扱う。リポジトリの worktree 内からもビルドできるよう、
+# ルートの exclude だけに依存せず、ここでワークスペースの境界を明示する。
+[workspace]
+
+[profile.dev]
+opt-level = "z"
+debug = true
+
+[profile.release]
+opt-level = "s"

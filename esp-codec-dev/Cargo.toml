@@ -1,0 +1,18 @@
+[package]
+name = "esp-codec-dev"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[package.metadata.esp-idf-sys.extra_components]]
+remote_component = { name = "espressif/esp_codec_dev", version = "1.5.11" }
+bindings_header = "include/esp_codec_dev_api.h"
+bindings_module = "esp_codec_dev"
+
+# ESP-IDF ターゲットでだけ bindings を使う。ホストでは空のクレートになる。
+[target.'cfg(target_os = "espidf")'.dependencies]
+# esp-idf-sys が生成する esp_codec_dev と I2S の bindings
+esp-idf-svc = { workspace = true }
+# 初期化失敗の理由をログへ残す
+log = { workspace = true }

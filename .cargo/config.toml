@@ -1,0 +1,21 @@
+[build]
+# ESP32-P4 は RISC-V 32bit (single float) なので、ESP-IDF の std ターゲットを使う
+target = "riscv32imafc-esp-espidf"
+
+[env]
+ESP_IDF_TOOLS_INSTALL_DIR = "global"
+# ESP-IDF 本体とツールチェーンは esp-idf-sys が ~/.espressif へ取得する
+ESP_IDF_VERSION = "v6.1.1"
+MCU = "esp32p4"
+
+[target.'cfg(target_os = "espidf")']
+# esp-idf-sys がダウンロードした GCC ツールチェーンへリンクを渡す
+linker = "ldproxy"
+# cargo run で書き込みとシリアルモニターをまとめて行う
+runner = "espflash flash --monitor"
+# ESP-IDF 6 は picolibc と 64bit の time_t を使う
+rustflags = ["--cfg", "espidf_time64", "--cfg", "espidf_picolibc"]
+
+[unstable]
+# RISC-V の ESP-IDF ターゲットには std の配布物が無いので build-std を使う
+build-std = ["std", "panic_abort"]

@@ -1,0 +1,10 @@
+# このファイルを cfg.toml にコピーして値を書き換える。
+# cfg.toml はリポジトリに含めない (.gitignore)。
+[corep4x-moq]
+# 配信先の MOQT URL。
+# `#msf:<namespace>--<track>` の `--` より前が Track Namespace になる (必須)。
+# 例では namespace が `esp-moq`、track が `catalog`。
+# CAT を使う場合は URL の末尾に `&cat=<base64>` を付ける (省略可)。
+moqt_uri = "moqt://example.com/#msf:esp-moq--catalog"
+# 液晶を接続して LVGL UI を表示するか。液晶を接続していないときは false にする。
+display_enabled = true
